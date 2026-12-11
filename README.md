@@ -10,6 +10,7 @@
 ![fastapi](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
 ![terraform](https://img.shields.io/badge/Terraform-validate%20only-7B42BC?logo=terraform&logoColor=white)
 ![ruff](https://img.shields.io/badge/lint-ruff-D7FF64?logo=ruff&logoColor=black)
+[![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 </div>
 
@@ -191,4 +192,4 @@ Read these before trusting anything above.
 
 ---
 
-<sub>Built by Preetham Kukkadapu · [LinkedIn](https://www.linkedin.com/in/preetham-kukkadapu/)</sub>
+<sub>Built by Preetham Kukkadapu · [LinkedIn](https://www.linkedin.com/in/preetham-kukkadapu/) · [MIT License](LICENSE)</sub>
