@@ -1,0 +1,20 @@
+{
+  "source": "https://www.nyse.com/trade/hours-calendars (retrieved 2026-12-11) and https://www.convictiontrade.ai/learn/23-5-trading (last updated 2026-12-02)",
+  "covers": ["2026-12-06", "2027-12-31"],
+  "overnight_start": "2026-12-06",
+  "notes": [
+    "Overnight session 21:00-04:00 ET, Sunday night through Thursday night (NYSE Arca; Nasdaq per the Conviction page).",
+    "No overnight session starts the evening before a holiday; it resumes at 21:00 the evening of the holiday if the next day trades.",
+    "Early-close days: core session ends 13:00, late (after-hours) session ends 17:00.",
+    "2027-12-23: NYSE footnote 8 says late trading sessions close at 17:00 around Christmas 2027 but the day is ambiguous on the page; not modelled. [CHECK]"
+  ],
+  "holidays": [
+    "2026-12-25",
+    "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-05-31", "2027-06-18",
+    "2027-07-05", "2027-09-06", "2027-11-25", "2027-12-24"
+  ],
+  "early_closes": {
+    "2026-12-24": {"core_close": "13:00", "late_close": "17:00"},
+    "2027-11-26": {"core_close": "13:00", "late_close": "17:00"}
+  }
+}

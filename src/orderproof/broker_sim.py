@@ -105,6 +105,9 @@ async def submit(request: Request):
         if qty is None or body.get("side") not in ("buy", "sell") or not body.get("symbol"):
             state.stats["rejected"] += 1
             return reply(422, {"code": "invalid", "message": "bad qty, side or symbol"})
+        if body.get("session") == "overnight" and body.get("type") != "limit":
+            state.stats["rejected"] += 1
+            return reply(422, {"code": "invalid", "message": "overnight session accepts limit orders only"})
         if body["symbol"] in f["reject_symbols"]:
             state.stats["rejected"] += 1
             return reply(403, {"code": "rejected", "message": f"simulated reject for {body['symbol']}"})

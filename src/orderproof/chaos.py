@@ -107,14 +107,18 @@ def _queue(db: str, n: int) -> None:
     from dataclasses import replace
     from datetime import timedelta
     from decimal import Decimal as D
+    from zoneinfo import ZoneInfo
 
-    from .models import AccountState, MarketContext, OrderIntent, Policy
+    from .models import AccountState, MarketContext, OrderIntent, Policy, Quote
 
-    now = datetime.now(UTC)
+    # A fixed time in the regular session, so the run does not depend on when it is started
+    # (overnight, an order would correctly be queued for the next open and the run would wait for it).
+    now = datetime(2026, 12, 10, 15, 0, tzinfo=ZoneInfo("America/New_York"))
     p = Policy(D("1000"), D("500"), D("0"), frozenset({"AAPL"}), frozenset({"equity"}), D("1"), D("1"), 0, 0,
                False, False, 3600)
     a = AccountState("acct-1", D("1000000"), D("1000000"))
-    c = MarketContext(now=now, earnings_dates={"AAPL": ()})
+    c = MarketContext(now=now, earnings_dates={"AAPL": ()},
+                      quotes={"AAPL": Quote("AAPL", D("199.99"), D("200.01"), now - timedelta(seconds=1))})
     base = OrderIntent("x", "acct-1", "AAPL", "equity", "buy", D("1"), "limit", now - timedelta(seconds=1),
                        "Technology", D("200.00"))
     with psycopg.connect(db, autocommit=True) as conn:

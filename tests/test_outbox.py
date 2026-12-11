@@ -58,7 +58,9 @@ def test_allowed_intent_gets_one_pending_outbox_row(conn):
     assert result.allowed
     assert row(conn)["state"] == "pending"
     n = conn.execute("SELECT count(*) FROM guard_decisions WHERE intent_id='i-1'").fetchone()[0]
-    assert n == len(result.decisions) == 12
+    from orderproof.guards import REGISTRY
+
+    assert n == len(result.decisions) == len(REGISTRY)
 
 
 def test_blocked_intent_is_recorded_with_reasons_but_never_queued(conn):
@@ -205,3 +207,19 @@ def test_event_trail_tells_the_story(conn, broker):
 def test_blocked_intent_event_trail(conn):
     submit(conn, i=replace(intent(), symbol="TSLA"))
     assert events(conn) == ["blocked"]
+
+
+def test_overnight_signal_in_queue_mode_waits_for_the_regular_open(conn, broker):
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+
+    from orderproof.models import Quote
+
+    night = __import__("datetime").datetime(2026, 12, 7, 22, 0, tzinfo=ZoneInfo("America/New_York"))
+    q = {"AAPL": Quote("AAPL", D("199.98"), D("200.02"), night - timedelta(seconds=1))}
+    result = submit(conn, i=intent(signal_ts=night - timedelta(seconds=2)), c=ctx(now=night, quotes=q))
+    assert result.allowed
+    send_at = conn.execute("SELECT not_before FROM outbox").fetchone()[0]
+    assert send_at.astimezone(ZoneInfo("America/New_York")).isoformat() == "2026-12-08T09:30:00-05:00"
+    req = conn.execute("SELECT broker_request FROM outbox").fetchone()[0]
+    assert req["session"] == "regular"

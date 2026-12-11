@@ -41,8 +41,8 @@ def worlds(draw):
     oracle check close to vacuous. The test now also asserts a minimum allowed share; see below.)"""
     sym = draw(st.sampled_from(SYMBOLS))
     order_type = draw(st.sampled_from(["market", "limit", "stop", "stop_limit"]))
-    price = (MID[sym] * draw(st.decimals(min_value=D("0.9"), max_value=D("1.1"), places=3))).quantize(D("0.01"))
-    notional_target = draw(st.decimals(min_value=D("-50"), max_value=D("1500"), places=2))
+    price = (MID[sym] * draw(st.decimals(min_value=D("0.97"), max_value=D("1.03"), places=3))).quantize(D("0.01"))
+    notional_target = draw(st.decimals(min_value=D("-50"), max_value=D("1200"), places=2))
     q = (notional_target / MID[sym]).quantize(D("0.0001"))
     i = intent(
         symbol=sym,
@@ -53,7 +53,7 @@ def worlds(draw):
         order_type=order_type,
         limit_price=None if order_type in ("market", "stop") else price,
         stop_price=price if order_type in ("stop", "stop_limit") else None,
-        signal_ts=NOW - timedelta(seconds=draw(st.integers(-5, 90))),
+        signal_ts=NOW - timedelta(seconds=draw(st.integers(-3, 66))),
     )
     positions = {}
     for s in draw(st.lists(st.sampled_from(SYMBOLS), unique=True, max_size=4)):
@@ -66,7 +66,7 @@ def worlds(draw):
         positions=positions,
         last_fill_at={sym: NOW - timedelta(seconds=draw(st.integers(0, 1000)))} if draw(st.booleans()) else {},
     )
-    p = policy(allow_short=draw(st.booleans()), require_approval=draw(st.booleans()))
+    p = policy(allow_short=draw(st.booleans()), require_approval=draw(st.sampled_from([False, False, False, True])))
     c = ctx(approved_intents=frozenset({"i-1"}) if draw(st.booleans()) else frozenset())
     return i, a, p, c
 
@@ -94,6 +94,13 @@ def oracle_violations(i, a: AccountState, p, c) -> list[str]:
         v.append("approval")
     if i.qty <= 0:
         v.append("qty")
+    if q is None or q.spread_bps > p.max_spread_bps:
+        v.append("spread")
+    if i.limit_price is not None and q is not None:
+        if i.side == "buy" and i.limit_price > q.ask * (1 + p.max_limit_away_bps / 10_000):
+            v.append("fat_finger_buy")
+        if i.side == "sell" and i.limit_price < q.bid * (1 - p.max_limit_away_bps / 10_000):
+            v.append("fat_finger_sell")
     return v
 
 

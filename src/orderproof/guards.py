@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
+from . import session
 from .models import (
     ASSET_CLASSES,
     ORDER_TYPES,
@@ -249,6 +250,41 @@ def approval_required(i: OrderIntent, a: AccountState, p: Policy, c: MarketConte
     return _no(n, "per-trade approval required and not verified")
 
 
+def session_rules(i: OrderIntent, a: AccountState, p: Policy, c: MarketContext) -> Decision:
+    """23/5 rules: limit-only outside regular hours in extended mode, no options overnight, and a calendar
+    that refuses dates it does not cover."""
+    n = "session_rules"
+    r = session.route(i, p, c.now)
+    return Decision(n, r.ok, r.reason)
+
+
+def quote_quality(i: OrderIntent, a: AccountState, p: Policy, c: MarketContext) -> Decision:
+    """R5/R6: no trading on a stale, crossed or very wide quote, and no limit price far through the market."""
+    n = "quote_quality"
+    q = c.quotes.get(i.symbol)
+    if q is None:
+        return _no(n, f"no quote for {i.symbol}")
+    if not (_pos_dec(q.bid) and _pos_dec(q.ask) and q.ask >= q.bid and _aware(q.ts)):
+        return _no(n, f"unusable quote bid={q.bid!r} ask={q.ask!r}")
+    age = (c.now - q.ts).total_seconds()
+    if age > p.max_quote_age_seconds:
+        return _no(n, f"quote is {age:.1f} s old, max {p.max_quote_age_seconds} s")
+    if age < -FUTURE_SKEW.total_seconds():
+        return _no(n, "quote timestamp is in the future")
+    r = session.route(i, p, c.now)
+    if r.send_at is not None:
+        return _ok(n, f"queued for {r.send_at:%Y-%m-%d %H:%M} ET; today's spread is not the open's spread")
+    if q.spread_bps > p.max_spread_bps:
+        return _no(n, f"spread {q.spread_bps:.0f} bps > max {p.max_spread_bps} bps (bid {q.bid}, ask {q.ask})")
+    away = p.max_limit_away_bps / 10_000
+    if i.limit_price is not None:
+        if i.side == "buy" and i.limit_price > q.ask * (1 + away):
+            return _no(n, f"buy limit {i.limit_price} is more than {p.max_limit_away_bps} bps above the ask {q.ask}")
+        if i.side == "sell" and i.limit_price < q.bid * (1 - away):
+            return _no(n, f"sell limit {i.limit_price} is more than {p.max_limit_away_bps} bps below the bid {q.bid}")
+    return _ok(n, f"quote {age:.1f} s old, spread {q.spread_bps:.1f} bps")
+
+
 # Order matters only for readability of receipts: shape first, then data freshness, then limits.
 REGISTRY: list[tuple[str, Guard]] = [
     ("well_formed", well_formed),
@@ -263,6 +299,8 @@ REGISTRY: list[tuple[str, Guard]] = [
     ("earnings_blackout", earnings_blackout),
     ("no_shorting", no_shorting),
     ("approval_required", approval_required),
+    ("session_rules", session_rules),
+    ("quote_quality", quote_quality),
 ]
 
 

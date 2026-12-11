@@ -78,6 +78,10 @@ class Policy:
     allow_short: bool
     require_approval: bool
     max_signal_age_seconds: int  # R5: decisions on stale data are blocked
+    session_mode: str = "queue_for_open"  # or "extended" (see session.py)
+    max_quote_age_seconds: int = 5
+    max_spread_bps: Decimal = Decimal("50")  # 0.5%; Conviction's overnight AAPL example was ~182 bps
+    max_limit_away_bps: Decimal = Decimal("100")  # a buy limit > 1% above the ask is treated as a fat finger
 
 
 @dataclass(frozen=True)

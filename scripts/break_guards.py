@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from orderproof.guards import REGISTRY  # noqa: E402
 
-TESTS = ["tests/test_guards.py", "tests/test_guards_properties.py"]
+TESTS = ["tests/test_guards.py", "tests/test_guards_properties.py", "tests/test_session.py"]
 
 
 def run(target: str | None) -> tuple[int, int]:

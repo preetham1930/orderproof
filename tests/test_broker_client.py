@@ -107,3 +107,8 @@ def test_with_broker_dedupe_switched_off_a_resend_creates_a_second_order(broker)
 def test_every_response_is_labelled_as_simulated(broker):
     r = httpx.get(f"{broker}/sim/health")
     assert r.headers["X-Simulator"] == "orderproof-broker-sim"
+
+
+def test_simulator_refuses_a_market_order_in_the_overnight_session(broker):
+    r = BrokerClient(broker).submit(order(type="market", limit_price=None, session="overnight"))
+    assert r.kind == "rejected"

@@ -14,7 +14,7 @@ from decimal import Decimal
 import psycopg
 from psycopg.types.json import Jsonb
 
-from . import guards
+from . import guards, session
 from .models import AccountState, Decision, GateResult, MarketContext, OrderIntent, Policy
 
 
@@ -44,7 +44,7 @@ def client_order_id(intent_id: str) -> str:
     return "op-" + hashlib.sha256(intent_id.encode()).hexdigest()[:32]
 
 
-def broker_request(i: OrderIntent) -> dict:
+def broker_request(i: OrderIntent, trading_session: str = "regular") -> dict:
     return {
         "client_order_id": client_order_id(i.intent_id),
         "symbol": i.symbol,
@@ -54,6 +54,7 @@ def broker_request(i: OrderIntent) -> dict:
         "limit_price": None if i.limit_price is None else str(i.limit_price),
         "stop_price": None if i.stop_price is None else str(i.stop_price),
         "time_in_force": "day",
+        "session": trading_session,  # the simulator enforces overnight = limit only, like the exchanges
     }
 
 
@@ -82,18 +83,22 @@ def submit_intent(
             "INSERT INTO guard_decisions (intent_id, seq, guard, ok, reason) VALUES (%s, %s, %s, %s, %s)",
             [(i.intent_id, n, d.guard, d.ok, d.reason) for n, d in enumerate(result.decisions)],
         )
+        detail = {"blocked_by": result.blocked_by, "order_hash": h}
         if result.allowed:
-            req = broker_request(i)
+            r = session.route(i, p, c.now)  # cannot raise here: session_rules already ran it and said yes
+            req = broker_request(i, r.session)
             conn.execute(
-                "INSERT INTO outbox (intent_id, client_order_id, broker_request, state)"
-                " VALUES (%s, %s, %s, 'pending')",
-                (i.intent_id, req["client_order_id"], Jsonb(req)),
+                "INSERT INTO outbox (intent_id, client_order_id, broker_request, state, not_before)"
+                " VALUES (%s, %s, %s, 'pending', COALESCE(%s, now()))",
+                (i.intent_id, req["client_order_id"], Jsonb(req), r.send_at),
             )
             event = "gated"
+            detail["routing"] = {"session": r.session, "send_at": r.send_at.isoformat() if r.send_at else None,
+                                 "reason": r.reason}
         else:
             event = "blocked"
         conn.execute(
             "INSERT INTO order_events (intent_id, actor, event, detail) VALUES (%s, 'gate', %s, %s)",
-            (i.intent_id, event, Jsonb({"blocked_by": result.blocked_by, "order_hash": h})),
+            (i.intent_id, event, Jsonb(detail)),
         )
     return result
