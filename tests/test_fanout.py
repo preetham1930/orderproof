@@ -4,6 +4,8 @@ Rules from Conviction's public Co-invest post: copies are sized proportionally, 
 as $1, and futures copies become micro contracts.
 """
 
+from dataclasses import replace
+from datetime import timedelta
 from decimal import Decimal as D
 
 import httpx
@@ -11,7 +13,8 @@ import pytest
 
 from orderproof import fanout, worker
 from orderproof.broker_client import BrokerClient
-from tests.factories import account, ctx, policy
+from orderproof.models import Position
+from tests.factories import NOW, account, ctx, policy
 
 # --- sizing (pure) -------------------------------------------------------------------------------
 
@@ -72,7 +75,8 @@ def followers():
 
 
 LEADER = fanout.LeaderOrder(signal_id="sig-1", symbol="AAPL", asset_class="equity", sector="Technology",
-                            side="buy", notional=D("5000"), leader_equity=D("100000"), limit_price=D("200.00"))
+                            side="buy", notional=D("5000"), leader_equity=D("100000"), limit_price=D("200.00"),
+                            signal_ts=NOW - timedelta(seconds=1))
 
 
 @pytestmark_db
@@ -132,3 +136,79 @@ def test_a_copy_is_never_visible_to_another_brokers_worker(conn):
     assert worker.claim_one(conn, "w-default", 10, broker="default") is None
     brokers = dict(conn.execute("SELECT intent_id, broker FROM outbox").fetchall())
     assert brokers == {"sig-1:f-alpaca": "alpaca", "sig-1:f-small": "alpaca", "sig-1:f-webull": "webull"}
+
+
+# --- found in a review before applying (see BUG_LOG) --------------------------------------------------
+
+def test_sell_half_sells_half_of_the_followers_own_position():
+    """Conviction: "They later sell half the position. You sell half of yours." The follower's account has
+    doubled since the buy; sizing by account ratio would sell the whole $100 position."""
+    s = fanout.size_reduction(asset_class="equity", symbol="AAPL", fraction=D("0.5"), follower_qty=D("0.5"),
+                              price=D("200"))
+    assert s.qty == D("0.2500") and not s.skip
+
+
+def test_a_reduction_never_sells_more_than_the_follower_holds():
+    s = fanout.size_reduction(asset_class="equity", symbol="AAPL", fraction=D("0.5"), follower_qty=D("0.004"),
+                              price=D("200"))  # half is $0.40: raised toward $1, but capped at the $0.80 held
+    assert s.qty == D("0.004")
+
+
+def test_a_futures_reduction_is_whole_contracts():
+    s = fanout.size_reduction(asset_class="future", symbol="MES", fraction=D("0.5"), follower_qty=D("5"),
+                              price=D("6000"))
+    assert s.qty == D("2")
+
+
+@pytestmark_db
+def test_fan_out_reduces_each_followers_own_position(conn):
+    holder = fanout.Follower("f-h", account(account_id="f-h", positions={
+        "AAPL": Position(D("1.2"), D("200"), "Technology")}), policy(), broker="alpaca")
+    empty = fanout.Follower("f-e", account(account_id="f-e", positions={}), policy(), broker="alpaca")
+    sell = replace(LEADER, signal_id="sig-sell", side="sell", notional=None, reduce_fraction=D("0.5"))
+    out = {r.follower_id: r for r in fanout.fan_out(conn, sell, [holder, empty], ctx())}
+    assert out["f-h"].allowed
+    assert conn.execute("SELECT payload->>'qty' FROM order_intents WHERE intent_id='sig-sell:f-h'").fetchone()[0] \
+        == "0.6000"
+    assert not out["f-e"].allowed and out["f-e"].blocked_by == ["sizing"]
+
+
+@pytestmark_db
+def test_a_stale_leader_signal_is_stale_for_every_follower(conn):
+    stale = replace(LEADER, signal_id="sig-old", signal_ts=NOW - timedelta(minutes=10))
+    out = fanout.fan_out(conn, stale, followers(), ctx())
+    assert all(not r.allowed and "signal_fresh" in r.blocked_by for r in out)
+
+
+@pytestmark_db
+def test_a_leader_order_without_a_limit_price_is_refused_for_everyone_not_crashed_on(conn):
+    bad = replace(LEADER, signal_id="sig-bad", limit_price=None)
+    out = fanout.fan_out(conn, bad, followers(), ctx())
+    assert [r.blocked_by for r in out] == [["leader_order"]] * 3
+    assert conn.execute("SELECT count(*) FROM order_intents").fetchone()[0] == 0
+
+
+@pytestmark_db
+def test_an_approved_copy_still_goes_to_the_followers_broker(conn):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from orderproof import gate
+    from orderproof.approvals import Approver, Verifier
+
+    f = fanout.Follower("f-w", account(account_id="f-w", positions={}), policy(require_approval=True), "webull")
+    [r] = fanout.fan_out(conn, LEADER, [f], ctx())
+    assert "approval_required" in r.blocked_by
+    payload = conn.execute("SELECT payload FROM order_intents WHERE intent_id=%s", (r.intent_id,)).fetchone()[0]
+    i = gate.intent_from_payload(payload)
+    key = Ed25519PrivateKey.generate()
+    token = Approver(key).issue(i.intent_id, gate.order_hash(i), "follower", now=NOW, ttl=timedelta(minutes=5))
+    assert gate.submit_approved(conn, i, token, Verifier(key.public_key()), f.account, f.policy, ctx()).allowed
+    assert conn.execute("SELECT broker FROM outbox WHERE intent_id=%s", (r.intent_id,)).fetchone()[0] == "webull"
+
+
+@pytestmark_db
+def test_status_matches_the_signal_id_exactly_not_as_a_pattern(conn):
+    fanout.fan_out(conn, LEADER, followers(), ctx())
+    fanout.fan_out(conn, replace(LEADER, signal_id="sig_1"), followers(), ctx())  # '_' is a LIKE wildcard
+    assert {s["follower_id"] for s in fanout.status(conn, "sig_1")} == {"f-alpaca", "f-webull", "f-small"}
+    assert len(fanout.status(conn, "sig-1")) == 3

@@ -60,8 +60,9 @@ class AccountState:
     start_of_day_equity: Decimal
     positions: Mapping[str, Position] = field(default_factory=dict)
     last_fill_at: Mapping[str, datetime] = field(default_factory=dict)  # per symbol
-    # When the positions were read from the broker. Orders acked after this time are not in `positions` yet,
-    # so the gate adds them. None = assume no acked order is included (the conservative choice).
+    # When the positions were read from the broker. `positions` holds filled quantities only: an order still open
+    # at the broker, or filled after this time, is not in it, so the gate adds it (gate.with_in_flight).
+    # None = assume no fill is included (the conservative choice).
     as_of: datetime | None = None
 
 
@@ -96,6 +97,9 @@ class MarketContext:
     # Symbols present here are covered by the earnings calendar; the tuple may be empty.
     earnings_dates: Mapping[str, tuple[date, ...]] = field(default_factory=dict)
     approved_intents: frozenset[str] = frozenset()  # intent_ids whose approval was verified (M6)
+    # intent_ids being released at the open after waiting in the queue. Their signal was checked for freshness
+    # when they were queued; every other guard runs again on the account and market as they are now.
+    released_intents: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)

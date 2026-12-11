@@ -1,6 +1,6 @@
 # 0006: A strategy draft from an LLM carries no authority; the gate assumes it is hostile
 
-Status: Proposed · Date: 2026-12-11 · Author: Preetham Kukkadapu
+Status: Accepted · Date: 2026-12-11 · Author: Preetham Kukkadapu
 
 ## Context
 Form ADV risk R8 names prompt injection. Conviction's tag-on-X feature feeds public posts to a model that

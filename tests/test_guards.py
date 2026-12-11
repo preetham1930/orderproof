@@ -104,6 +104,12 @@ def test_daily_loss_reached_still_allows_reducing_a_position():
     assert check(guards.daily_loss_limit, i=i, a=account(equity=D("9000"))).ok
 
 
+def test_daily_loss_reached_blocks_flipping_long_to_short():
+    """Long 3 MSFT, sell 5: the result is a new short of 2, not a smaller position (found in a review)."""
+    i = intent(symbol="MSFT", side="sell", qty=D("5"), limit_price=D("400"))
+    assert not check(guards.daily_loss_limit, i=i, a=account(equity=D("9000")), p=policy(allow_short=True)).ok
+
+
 # --- account_stop ------------------------------------------------------------------------------
 
 def test_account_stop_halts_everything_even_sells():

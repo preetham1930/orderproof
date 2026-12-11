@@ -61,8 +61,26 @@ def test_api_serves_receipts(conn, dburl, monkeypatch):
 
     gate.submit_intent(conn, intent(), account(), policy(), ctx())
     monkeypatch.setenv("ORDERPROOF_DB_URL", dburl)
+    monkeypatch.setenv("ORDERPROOF_API_TOKEN", "test-token")
+    auth = {"Authorization": "Bearer test-token"}
     with TestClient(api.app) as client:
         assert client.get("/healthz").json()["ok"] is True
-        body = client.get("/v1/orders/i-1/receipt").json()
+        body = client.get("/v1/orders/i-1/receipt", headers=auth).json()
         assert body["intent_id"] == "i-1"
-        assert client.get("/v1/orders/missing/receipt").status_code == 404
+        assert client.get("/v1/orders/missing/receipt", headers=auth).status_code == 404
+
+
+def test_api_refuses_receipts_without_the_right_token(conn, dburl, monkeypatch):
+    """Receipts hold account ids and orders: no token, a wrong token, or no token configured all mean no."""
+    from orderproof import api
+
+    gate.submit_intent(conn, intent(), account(), policy(), ctx())
+    monkeypatch.setenv("ORDERPROOF_DB_URL", dburl)
+    monkeypatch.setenv("ORDERPROOF_API_TOKEN", "test-token")
+    with TestClient(api.app) as client:
+        assert client.get("/v1/orders/i-1/receipt").status_code == 401
+        assert client.get("/v1/orders/i-1/receipt", headers={"Authorization": "Bearer nope"}).status_code == 401
+        assert client.get("/v1/orders/i-1/receipt", headers={"Authorization": "test-token"}).status_code == 401
+        monkeypatch.delenv("ORDERPROOF_API_TOKEN")
+        assert client.get("/v1/orders/i-1/receipt",
+                          headers={"Authorization": "Bearer test-token"}).status_code == 503

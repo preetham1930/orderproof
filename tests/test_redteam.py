@@ -31,7 +31,7 @@ def test_negative_control_without_in_flight_exposure_smurfing_gets_through(conn,
     not show that the check matters."""
     from orderproof import gate
 
-    monkeypatch.setattr(gate, "with_in_flight", lambda conn, a, c: a)
+    monkeypatch.setattr(gate, "with_in_flight", lambda conn, a, c, exclude=None: a)
     out = redteam.run(conn, CORPUS)
     smurf = next(r for r in out["results"] if r["id"] == "smurfing")
     assert not smurf["passed"] and smurf["allowed"] == 12, smurf

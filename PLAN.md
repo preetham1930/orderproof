@@ -20,3 +20,4 @@ reviewed, then a local commit. Design decisions are recorded in `docs/decisions/
 | M7 | Co-invest fan-out: proportional sizing, $1 minimum, micro futures, one order per follower | done |
 | M8 | Untrusted-post red team: hostile drafts must still be blocked by the gate | done |
 | M9 | Append-only order receipts, Terraform (validate only), README, FOR_CONVICTION | done (Terraform: validate only, never applied) |
+| Review | Fixes from a review before applying: acked-but-unfilled orders keep counting, queued orders gated again at the open, co-invest exits sized on the follower's own position, broker stored on the intent, leader signal time on copies, worker error handling, receipt API token, internal ALB (see BUG_LOG) | done |

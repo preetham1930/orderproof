@@ -1,6 +1,6 @@
 {
   "scenario": "storm",
-  "when_utc": "2026-12-11 05:25",
+  "when_utc": "2026-12-11 10:13",
   "machine": "Windows 10, Intel64 Family 6 Model 141 Stepping 1, GenuineIntel",
   "python": "3.11.7",
   "orders_queued": 500,
@@ -18,8 +18,8 @@
     "acked": 500
   },
   "broker_orders_accepted": 500,
-  "broker_post_requests": 5447,
-  "broker_429s": 4947,
+  "broker_post_requests": 5360,
+  "broker_429s": 4860,
   "intents_with_more_than_one_broker_order": 0,
   "intents_with_no_broker_order": 0,
   "broker_orders_beyond_one_per_intent": 0,
@@ -27,14 +27,14 @@
     "reconciled_found": 0,
     "reconciled_not_found": 0,
     "reconcile_unknown": 0,
-    "rate_limited": 4947,
+    "rate_limited": 4860,
     "stale_write_ignored": 0
   },
-  "elapsed_s": 12.36,
-  "orders_per_s": 40.5,
+  "elapsed_s": 12.39,
+  "orders_per_s": 40.4,
   "last_claim_to_ack_ms": {
-    "p50": 4.6,
-    "p99": 9.1,
+    "p50": 4.8,
+    "p99": 8.2,
     "n": 500
   },
   "passed": true

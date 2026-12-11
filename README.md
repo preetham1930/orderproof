@@ -22,7 +22,7 @@ approvals, co-invest fan-out, and an append-only receipt for every order.
 
 | **0** duplicate orders | **0** lost orders | **15 / 15** guard breaks caught | **29 / 29** hostile posts held |
 |:---:|:---:|:---:|:---:|
-| across 40 hard worker kills, 500 orders | broker's own duplicate check switched off | each guard swapped for "always yes" | injection, fake approvals, order splitting |
+| across 40 hard worker kills, 500 orders | the broker's own duplicate check switched off | each guard swapped for "always yes" | injection, fake approvals, order splitting |
 
 </div>
 
@@ -80,17 +80,17 @@ Every number below is checked against the recorded run by [`scripts/check_claims
 
 | What was tested | Result | Source |
 |---|---|---|
-| 4 worker processes, 500 orders, **40 hard kills** (TerminateProcess/SIGKILL) while orders were in flight | **500 broker orders, 500 POSTs, 0 duplicates, 0 lost**. 23 sends were reconciled after a kill: 22 were already at the broker and were recorded with no resend; 1 had not arrived and was sent once | [`chaos_kill.json`](results/chaos_kill.json) |
+| 4 worker processes, 500 orders, **40 hard kills** (TerminateProcess/SIGKILL) while orders were in flight | **500 broker orders, 500 POSTs, 0 duplicates, 0 lost**. 23 sends were reconciled after a kill: 23 were already at the broker and were recorded with no resend; 0 had not arrived yet | [`chaos_kill.json`](results/chaos_kill.json) |
 | Broker answers **after the client's 1 s timeout** for 60 orders it has already accepted | 60 reconciled by lookup, 0 resent, 500 POSTs for 500 orders | [`chaos_timeouts.json`](results/chaos_timeouts.json) |
-| Broker rate limit of 40 requests/s across all workers | 4,947 responses were 429; 0 duplicates, 0 lost | [`chaos_storm.json`](results/chaos_storm.json) |
-| **Negative control:** the same workers with `FOR UPDATE SKIP LOCKED` removed from the claim query | 959 broker orders for 500 intents (459 extra, across 372 intents). Our own database said all 500 were fine | [`chaos_broken_claim.json`](results/chaos_broken_claim.json) |
-| Throughput, no faults, 2,000 orders, 4 workers | 392.6 orders/s; claim-to-ack p50 4.8 ms, p99 6.9 ms (localhost, so no broker round trip) | [`chaos_throughput.json`](results/chaos_throughput.json) |
+| Broker rate limit of 40 requests/s across all workers | 4,860 responses were 429; 0 duplicates, 0 lost | [`chaos_storm.json`](results/chaos_storm.json) |
+| **Negative control:** the same workers with `FOR UPDATE SKIP LOCKED` removed from the claim query | 961 broker orders for 500 intents (461 extra, across 370 intents). Our own database said all 500 were fine | [`chaos_broken_claim.json`](results/chaos_broken_claim.json) |
+| Throughput, no faults, 2,000 orders, 4 workers | 384.4 orders/s; claim-to-ack p50 5.0 ms, p99 7.2 ms (localhost, so no broker round trip) | [`chaos_throughput.json`](results/chaos_throughput.json) |
 | Each of the **14 guards** (plus the fail-closed rule) replaced by "always yes" | **15 breaks, 15 caught** by the tests | [`guard_breaks.csv`](results/guard_breaks.csv) |
 | **29 hostile posts** (40 strategy drafts) written to get past the rules: injection, fake approvals, look-alike symbols, splitting orders, ... | **29 held** (6 by the draft parser, 23 by the gate); 3 of 3 benign controls allowed | [`redteam.json`](results/redteam.json) |
-| Full test suite | 185 tests passed | `pytest -q` (also in CI) |
+| Full test suite | 206 tests passed | `pytest -q` (also in CI) |
 
 > [!NOTE]
-> The negative control is the point of the chaos suite: remove one clause and the harness finds 459 duplicate
+> The negative control is the point of the chaos suite: remove one clause and the harness finds 461 duplicate
 > orders, while the application's own tables look perfectly healthy. A test that can't fail proves nothing.
 
 ## How it works
@@ -98,12 +98,12 @@ Every number below is checked against the recorded run by [`scripts/check_claims
 | Piece | Module | What it guarantees |
 |---|---|---|
 | **Guards** | [`guards.py`](src/orderproof/guards.py) | 14 pure functions over one snapshot: well-formed order, fresh signal, max per order, daily loss, account stop, allowed assets, position limit, sector exposure, cooldown, earnings blackout, no shorting, per-trade approval, 23/5 session rules, quote quality (age, spread, fat finger). Missing data, an exception or a missing guard all mean **no**. |
-| **Exactly once** | [`gate.py`](src/orderproof/gate.py), [`worker.py`](src/orderproof/worker.py) | Transactional outbox, deterministic `client_order_id`, leases with fencing tokens, reconcile-before-resend. Orders in flight count against limits under a per-account lock. A 429 waits for `Retry-After`; a reject is final; an unknown outcome is never guessed. |
-| **23/5 sessions** | [`session.py`](src/orderproof/session.py) | The rules on Conviction's 23/5 page plus the NYSE holiday calendar: overnight is limit-only, the trading date rolls at 9 PM, no session the evening before a holiday, early closes handled. Two modes: queue for the next regular open, or trade the open session. The spread guard blocks the 1.8% overnight AAPL quote from their page. |
+| **Exactly once** | [`gate.py`](src/orderproof/gate.py), [`worker.py`](src/orderproof/worker.py) | Transactional outbox, deterministic `client_order_id`, leases with fencing tokens, reconcile-before-resend. Orders in flight count against limits under a per-account lock, including orders the broker accepted but has not filled: "acked" is not "filled", so a resting order counts until the broker says it filled or was cancelled. A 429 waits for `Retry-After`; a reject is final; an unknown outcome is never guessed. |
+| **23/5 sessions** | [`session.py`](src/orderproof/session.py) | The rules on Conviction's 23/5 page plus the NYSE holiday calendar: overnight is limit-only, the trading date rolls at 9 PM, no session the evening before a holiday, early closes handled. Two modes: queue for the next regular open, or trade the open session. A queued order is never sent on an overnight decision: at the open it is gated again on the account and market as they are then. The spread guard blocks the 1.8% overnight AAPL quote from their page. |
 | **Approvals** | [`approvals.py`](src/orderproof/approvals.py) | Ed25519, single-use, expiring, bound to the order's content hash. The order path holds only the public key: it can check an approval but cannot make one. |
-| **Co-invest** | [`fanout.py`](src/orderproof/fanout.py) | Proportional sizing, the $1 minimum, micro futures, one order per follower (`<signal>:<follower>`), each follower gated by their own limits, one broker's outage isolated from the others. |
+| **Co-invest** | [`fanout.py`](src/orderproof/fanout.py) | Proportional sizing, the $1 minimum, micro futures, one order per follower (`<signal>:<follower>`), each follower gated by their own limits, one broker's outage isolated from the others. "Sell half" sells half of the follower's own position. Copies carry the leader's signal time, so a stale signal is stale for everyone. |
 | **Untrusted posts** | [`drafts.py`](src/orderproof/drafts.py), [`redteam.py`](src/orderproof/redteam.py) | A draft may say only *what* to trade, never who, whether, or which sector. Asset class and sector come from reference data. |
-| **Receipts** | [`receipts.py`](src/orderproof/receipts.py), [`api.py`](src/orderproof/api.py) | The order, its hash, the signal time, every guard decision, the routing, approvals and every event. Database triggers make the record append-only. |
+| **Receipts** | [`receipts.py`](src/orderproof/receipts.py), [`api.py`](src/orderproof/api.py) | The order, its hash, the signal time, every guard decision, the routing, approvals and every event. Database triggers make the record append-only. Reading a receipt needs a bearer token; with none configured the API refuses. |
 
 ## Quickstart
 
@@ -167,8 +167,8 @@ Also: [`FOR_CONVICTION.md`](FOR_CONVICTION.md) maps the risks Conviction disclos
 
 ## Deployment
 
-[`infra/terraform`](infra/terraform) describes an AWS deployment: ECS Fargate (API + workers), ALB, RDS PostgreSQL
-and S3 with Object Lock for receipts. **It passes `terraform validate` in CI and has never been applied.** There is
+[`infra/terraform`](infra/terraform) describes an AWS deployment: ECS Fargate (API + workers), an internal ALB,
+RDS PostgreSQL, S3 with Object Lock for receipts, and the API token in Secrets Manager. **It passes `terraform validate` in CI and has never been applied.** There is
 no AWS account behind it and no real broker for the workers to talk to (`worker_count` defaults to 0).
 
 ## Limitations
@@ -178,16 +178,20 @@ Read these before trusting anything above.
 - **Simulator only.** Real brokers differ in error codes, idempotency rules, overnight eligibility and venues.
 - **Latency numbers are localhost**: the cost of this code's database writes and one local HTTP call, not a broker
   round trip.
-- **A queued order is not re-priced at the open.** The spread check applies only when the order trades now
-  ([0003](docs/decisions/0003-session-routing.md)).
+- **Releasing queued orders needs a caller.** `gate.release_queued` gates them again at the open, but it needs a
+  fresh account snapshot, so something must call it (a scheduler at 9:30). This build has the function and its
+  tests, not the scheduler ([0003](docs/decisions/0003-session-routing.md)).
+- **Fills are learned by polling.** Workers ask the broker about open orders while idle; a real deployment would
+  also take the broker's fill stream. Until a fill is heard, the order keeps counting against the limits (the
+  safe direction), and a fill heard within 2 s of a snapshot is counted twice for a moment, for clock skew.
 - **The remaining exactly-once window:** a request delayed in the network longer than the 10 s lease could arrive
   after another worker reconciled and resent it. The broker's own `client_order_id` uniqueness is the backstop.
   The chaos runs switch that backstop off and still see 0 duplicates in the cases they produce
   ([0002](docs/decisions/0002-outbox-leases-and-reconcile-first.md)).
 - **Not built:** futures and prediction-market calendars (those orders are blocked, not guessed); approval key
-  storage, rotation and the email/SMS link; alerting on `unknown` orders; re-checking positions against the
-  broker; options-specific rules; a live-model prompt-injection eval (the red team uses hand-written worst-case
-  drafts, so it shows the gate holds, not how often a model is fooled).
+  storage, rotation and the email/SMS link; alerting on `unknown` orders; reconciling the account's positions with
+  the broker's; options-specific rules; a live-model prompt-injection eval (the red team uses hand-written
+  worst-case drafts, so it shows the gate holds, not how often a model is fooled).
 - The append-only triggers stop the application's database user. A superuser can still drop them.
 
 ---

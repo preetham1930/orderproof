@@ -20,14 +20,26 @@ Rules, in plain words:
 from __future__ import annotations
 
 import argparse
+import sys
 import time
 import uuid
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 
 import psycopg
 from psycopg.types.json import Jsonb
 
 from .broker_client import BrokerClient
+
+# Broker statuses after which an order can't change any more (kept in step with gate.DONE_STATUSES).
+DONE_STATUSES = ("filled", "canceled", "cancelled", "expired", "rejected", "done_for_day", "replaced")
+
+
+def _qty(x) -> Decimal | None:
+    try:
+        return None if x is None else Decimal(str(x))
+    except InvalidOperation:
+        return None
 
 CLAIM_SQL = """
 WITH c AS (
@@ -92,9 +104,12 @@ def _finish(conn, c: Claimed, wid: str, state: str, events: list[tuple[str, dict
             """UPDATE outbox SET state = %s, lease_owner = NULL, lease_until = NULL,
                    not_before = now() + make_interval(secs => %s),
                    broker_order_id = COALESCE(%s, broker_order_id), broker_status = COALESCE(%s, broker_status),
+                   broker_filled_qty = COALESCE(%s, broker_filled_qty),
+                   broker_status_at = CASE WHEN %s::text IS NULL THEN broker_status_at ELSE now() END,
                    last_error = %s, updated_at = now()
                WHERE intent_id = %s AND state = 'sending' AND lease_owner = %s""",
-            (state, delay_s, order.get("id"), order.get("status"), error, c.intent_id, c.token),
+            (state, delay_s, order.get("id"), order.get("status"), _qty(order.get("filled_qty")), order.get("status"),
+             error, c.intent_id, c.token),
         )
         if cur.rowcount == 0:
             _event(conn, c.intent_id, wid, "stale_write_ignored",
@@ -114,6 +129,9 @@ def process(conn: psycopg.Connection, c: Claimed, broker: BrokerClient, wid: str
     events: list[tuple[str, dict]] = []
     if c.prev_state in ("unknown", "sending"):
         lk = broker.lookup(c.client_order_id)
+        if lk.kind == "found" and not lk.order.get("id"):
+            return _finish(conn, c, wid, "unknown", [("reconcile_unknown", {"reason": "lookup reply has no order id"})],
+                           delay_s=backoff_s(c.attempts), error="lookup reply has no order id")
         if lk.kind == "found":
             return _finish(conn, c, wid, "acked", [("reconciled_found", {})], broker_order=lk.order)
         if lk.kind == "unknown":
@@ -128,6 +146,11 @@ def process(conn: psycopg.Connection, c: Claimed, broker: BrokerClient, wid: str
 
     r = broker.submit(c.broker_request)
     events.append(("sent", {"http_status": r.http_status, "result": r.kind}))
+    if r.kind in ("accepted", "duplicate") and not r.order.get("id"):
+        # The broker says it has the order but didn't say which one. Don't guess: look it up next time.
+        events.append(("ack_without_order_id", {"result": r.kind}))
+        return _finish(conn, c, wid, "unknown", events, delay_s=backoff_s(c.attempts),
+                       error=f"{r.kind} reply has no order id")
     if r.kind == "accepted":
         return _finish(conn, c, wid, "acked", events, broker_order=r.order)
     if r.kind == "duplicate":
@@ -141,25 +164,87 @@ def process(conn: psycopg.Connection, c: Claimed, broker: BrokerClient, wid: str
     return _finish(conn, c, wid, "unknown", events, delay_s=backoff_s(c.attempts), error=r.reason)
 
 
+REFRESH_SQL = """
+SELECT intent_id, client_order_id FROM outbox
+WHERE broker = %(broker)s AND state = 'acked'
+  AND (broker_status IS NULL OR NOT (broker_status = ANY(%(done)s)))
+ORDER BY broker_status_at NULLS FIRST
+LIMIT %(limit)s
+"""
+
+
+def refresh_status(conn: psycopg.Connection, broker: BrokerClient, wid: str, broker_name: str = "default",
+                   limit: int = 50) -> int:
+    """Ask the broker about acked orders that may still be open (a resting limit order, a partial fill), and
+    record what it says: status, filled quantity, when we heard it. The gate counts an open order against the
+    limits until the broker says it is done, so this is what lets a filled or cancelled order stop counting.
+    A lookup that fails changes nothing. Returns the number of orders whose status changed."""
+    changed = 0
+    rows = conn.execute(REFRESH_SQL, {"broker": broker_name, "done": list(DONE_STATUSES), "limit": limit}).fetchall()
+    for intent_id, cid in rows:
+        lk = broker.lookup(cid)
+        if lk.kind != "found":
+            continue
+        status, filled = lk.order.get("status"), _qty(lk.order.get("filled_qty"))
+        with conn.transaction():
+            cur = conn.execute(
+                """UPDATE outbox SET broker_status = %s, broker_filled_qty = %s, broker_status_at = now(),
+                       updated_at = now()
+                   WHERE intent_id = %s AND state = 'acked'
+                     AND (broker_status IS DISTINCT FROM %s OR broker_filled_qty IS DISTINCT FROM %s)""",
+                (status, filled, intent_id, status, filled),
+            )
+            if cur.rowcount:
+                _event(conn, intent_id, wid, "broker_status", {"status": status, "filled_qty": str(filled)})
+                changed += 1
+    return changed
+
+
 def run(db_url: str, broker_url: str, wid: str, lease_s: float = 10, timeout_s: float = 2.0,
-        idle_exit_s: float | None = None, poll_s: float = 0.02, broker_name: str = "default") -> int:
-    """Loop until killed (or idle for idle_exit_s). Returns the number of rows processed."""
+        idle_exit_s: float | None = None, poll_s: float = 0.02, broker_name: str = "default",
+        refresh_every_s: float = 5.0) -> int:
+    """Loop until killed (or idle for idle_exit_s). Returns the number of rows processed.
+
+    An error in one step (a dropped database connection, a broker reply nobody expected) is logged and the loop
+    carries on after a pause, reconnecting if needed. The row it was working on keeps its lease, so after the
+    lease runs out it is reconciled like any abandoned send. While idle, the worker refreshes the status of
+    acked orders that may still be open, at most every `refresh_every_s` seconds."""
     done = 0
     idle_since = None
+    last_refresh = 0.0
+    errors = 0
     broker = BrokerClient(broker_url, timeout_s=timeout_s)
-    with psycopg.connect(db_url, autocommit=True) as conn:
+    conn = None
+    try:
         while True:
-            c = claim_one(conn, wid, lease_s, broker_name)
-            if c is None:
-                if idle_exit_s is not None:
-                    idle_since = idle_since or time.monotonic()
-                    if time.monotonic() - idle_since >= idle_exit_s:
-                        return done
-                time.sleep(poll_s)
-                continue
-            idle_since = None
-            process(conn, c, broker, wid)
-            done += 1
+            try:
+                if conn is None or conn.closed:
+                    conn = psycopg.connect(db_url, autocommit=True)
+                c = claim_one(conn, wid, lease_s, broker_name)
+                if c is None:
+                    if refresh_every_s and time.monotonic() - last_refresh >= refresh_every_s:
+                        last_refresh = time.monotonic()
+                        refresh_status(conn, broker, wid, broker_name)
+                    if idle_exit_s is not None:
+                        idle_since = idle_since or time.monotonic()
+                        if time.monotonic() - idle_since >= idle_exit_s:
+                            return done
+                    time.sleep(poll_s)
+                    continue
+                idle_since = None
+                process(conn, c, broker, wid)
+                done += 1
+                errors = 0
+            except Exception as e:  # noqa: BLE001 - one bad step must not take the worker down
+                errors += 1
+                print(f"{wid}: step failed ({type(e).__name__}: {e}); retrying", file=sys.stderr, flush=True)
+                if isinstance(e, psycopg.OperationalError) and conn is not None:
+                    conn.close()
+                time.sleep(min(0.1 * 2 ** min(errors, 6), 5.0))
+    finally:
+        if conn is not None:
+            conn.close()
+        broker.close()
 
 
 def main() -> None:

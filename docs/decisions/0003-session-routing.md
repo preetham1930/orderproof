@@ -1,6 +1,6 @@
 # 0003: 23/5 sessions: one calendar rule, two routing modes, and fail closed outside the calendar
 
-Status: Proposed · Date: 2026-12-11 · Author: Preetham Kukkadapu
+Status: Accepted · Date: 2026-12-11 · Author: Preetham Kukkadapu
 
 ## Context
 US stocks went 23/5 on 6 Dec 2026. Conviction's public page says that overnight only limit orders are
@@ -25,10 +25,18 @@ The spread and fat-finger check applies only when the order will trade now. A qu
 open, where the overnight spread says nothing.
 
 ## Consequences
-**Stated limit:** a queued order is not re-priced or re-checked against the opening quote. A real system
+**Stated limit (fixed, see the amendment below):** a queued order was not re-priced or re-checked against the opening quote. A real system
 should re-run the money and quote checks at send time. The calendar must be extended every year, and an
 expired file blocks all equity orders, loudly rather than silently. Per-broker differences (which stocks
 are eligible overnight, which venue) are not modelled.
 
 ## How we'd know it's wrong
 An exchange notice that contradicts the one rule, or a broker that accepts a different order type overnight.
+
+## Amended 2026-12-11, after review
+The stated limit above is fixed. An order routed to a later session is stored as `queued`, which no worker
+claims. At the open, `gate.release_queued` gates it again on the account and the quotes of the open: every guard
+runs (a new round on its receipt), except that signal freshness counts as already checked (it was, when the order
+was queued) and an approval redeemed earlier still counts. Allowed: it becomes `pending` with the session that is
+open now. Blocked: `cancelled`, with the reasons. Queued orders count against the limits while they wait.
+**Still not built:** the scheduler that calls the release at 9:30 with a fresh account snapshot.

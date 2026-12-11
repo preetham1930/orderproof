@@ -262,3 +262,166 @@ def test_concurrent_gate_calls_for_one_account_cannot_both_use_the_same_headroom
              for tag in ("a", "b", "c")]
     allowed = sum(int(p.communicate(timeout=60)[0].strip()) for p in procs)
     assert allowed == 5  # $2,000 of headroom / $400 per order, across all three processes
+
+
+# --- found in a review before applying (see BUG_LOG) --------------------------------------------------
+
+def _real_now():
+    from datetime import UTC, datetime
+
+    return datetime.now(UTC)
+
+
+def test_an_accepted_but_unfilled_order_still_counts_against_the_limit(conn, broker):
+    """A resting limit order is acked but not filled, so it is in no position snapshot. It must keep counting:
+    two $1,800 orders against a $2,000 position cap is $3,600, whatever the snapshot's time."""
+    faults(broker, rest_orders=True)
+    p = policy(max_order_notional=D("5000"))
+    a = account(positions={})
+    assert submit(conn, i=intent(intent_id="A", qty=D("9")), a=a, p=p).allowed
+    step(conn, broker)
+    assert conn.execute("SELECT state, broker_status FROM outbox").fetchone() == ("acked", "new")
+    later = replace(a, as_of=_real_now())  # positions read after A was acked: A is open, not in them
+    assert "position_limit" in submit(conn, i=intent(intent_id="B", qty=D("9")), a=later, p=p).blocked_by
+
+
+def test_once_filled_and_in_the_snapshot_an_order_stops_counting(conn, broker):
+    from orderproof.models import Position
+
+    faults(broker, rest_orders=True)
+    p = policy(max_order_notional=D("5000"), cooldown_seconds=0)
+    assert submit(conn, i=intent(intent_id="A", qty=D("9")), a=account(positions={}), p=p).allowed
+    step(conn, broker)
+    cid = conn.execute("SELECT client_order_id FROM outbox").fetchone()[0]
+    httpx.post(f"{broker}/sim/orders/{cid}/fill").raise_for_status()
+    assert worker.refresh_status(conn, BrokerClient(broker), "w1") == 1
+    assert conn.execute("SELECT broker_status, broker_filled_qty FROM outbox").fetchone() == ("filled", D("9"))
+    # Heard of the fill a minute ago, by the database clock; the positions were read now and hold the 9 shares.
+    # A must not be counted a second time on top of them.
+    conn.execute("UPDATE outbox SET broker_status_at = now() - interval '60 s'")
+    db_now = conn.execute("SELECT now()").fetchone()[0]
+    snap = account(positions={"AAPL": Position(D("9"), D("200"), "Technology")}, as_of=db_now)
+    assert submit(conn, i=intent(intent_id="B", qty=D("0.5")), a=snap, p=p).allowed
+
+
+def test_a_cancelled_resting_order_stops_counting(conn, broker):
+    faults(broker, rest_orders=True)
+    p = policy(max_order_notional=D("5000"))
+    assert submit(conn, i=intent(intent_id="A", qty=D("9")), a=account(positions={}), p=p).allowed
+    step(conn, broker)
+    cid = conn.execute("SELECT client_order_id FROM outbox").fetchone()[0]
+    httpx.post(f"{broker}/sim/orders/{cid}/cancel").raise_for_status()
+    worker.refresh_status(conn, BrokerClient(broker), "w1")
+    assert submit(conn, i=intent(intent_id="B", qty=D("9")), a=account(positions={}), p=p).allowed
+
+
+def test_uncounted_qty_rules():
+    from datetime import timedelta
+
+    from orderproof.gate import uncounted_qty
+
+    t, q = _real_now(), D("10")
+    assert uncounted_qty("pending", q, None, None, None, t) == q
+    assert uncounted_qty("acked", q, "new", D("0"), t, t) == q                          # resting: all open
+    assert uncounted_qty("acked", q, "partially_filled", D("4"), t, t + timedelta(1)) == D("6")  # fill is in snapshot
+    assert uncounted_qty("acked", q, "partially_filled", D("4"), t, t - timedelta(1)) == q        # fill is not yet
+    assert uncounted_qty("acked", q, "filled", q, t, t + timedelta(1)) == 0
+    assert uncounted_qty("acked", q, "filled", q, t, None) == q                         # no snapshot time: count it
+    assert uncounted_qty("acked", q, "filled", q, t, t + timedelta(seconds=1)) == q     # within clock skew: count it
+    assert uncounted_qty("acked", q, "canceled", D("0"), t, t) == 0
+
+
+def test_a_broker_ack_without_an_order_id_is_treated_as_unknown_not_a_crash(conn, broker):
+    faults(broker, ack_without_id=True)
+    submit(conn)
+    step(conn, broker)
+    assert row(conn)["state"] == "unknown"
+    assert "ack_without_order_id" in events(conn)
+    faults(broker, ack_without_id=False)
+    conn.execute("UPDATE outbox SET not_before = now()")
+    step(conn, broker)  # reconcile: the broker has it
+    assert row(conn)["state"] == "acked" and sim_stats(broker)["post_requests"] == 1
+
+
+# --- queued orders are gated again at the open -------------------------------------------------------
+
+def _night():
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    from orderproof.models import Quote
+
+    night = datetime(2026, 12, 7, 22, 0, tzinfo=ZoneInfo("America/New_York"))
+    return night, {"AAPL": Quote("AAPL", D("199.98"), D("200.02"), night - timedelta(seconds=1))}
+
+
+def _open(bid="199.98", ask="200.02"):
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    from orderproof.models import Quote
+
+    t = datetime(2026, 12, 8, 9, 30, tzinfo=ZoneInfo("America/New_York"))
+    return ctx(now=t, quotes={"AAPL": Quote("AAPL", D(bid), D(ask), t - timedelta(seconds=1))})
+
+
+def test_a_queued_order_is_not_claimed_by_any_worker(conn, broker):
+    from datetime import timedelta
+
+    night, q = _night()
+    assert submit(conn, i=intent(signal_ts=night - timedelta(seconds=2)), c=ctx(now=night, quotes=q)).allowed
+    assert row(conn)["state"] == "queued"
+    conn.execute("UPDATE outbox SET not_before = now() - interval '1 s'")  # even when its time has come
+    assert worker.claim_one(conn, "w1", 10) is None
+
+
+def test_at_the_open_a_queued_order_is_released_when_it_still_passes(conn, broker):
+    from datetime import timedelta
+
+    night, q = _night()
+    submit(conn, i=intent(signal_ts=night - timedelta(seconds=2)), c=ctx(now=night, quotes=q))
+    assert gate.release_queued(conn, account(), policy(), _open()) == [("i-1", True)]
+    assert row(conn)["state"] == "pending"
+    rounds = conn.execute("SELECT count(DISTINCT round) FROM guard_decisions").fetchone()[0]
+    assert rounds == 2  # the overnight decision and the one at the open, both on the receipt
+    step(conn, broker)
+    assert row(conn)["state"] == "acked"
+
+
+def test_at_the_open_a_queued_order_is_cancelled_if_the_account_changed(conn):
+    """Queued at 10 PM inside the limits. By 9:30 AM the daily loss limit is hit: it must not be sent."""
+    from datetime import timedelta
+
+    night, q = _night()
+    submit(conn, i=intent(signal_ts=night - timedelta(seconds=2)), c=ctx(now=night, quotes=q))
+    losing = account(equity=D("9400"))
+    assert gate.release_queued(conn, losing, policy(), _open()) == [("i-1", False)]
+    assert row(conn)["state"] == "cancelled"
+    assert "cancelled_at_release" in events(conn)
+
+
+def test_at_the_open_a_queued_order_is_cancelled_on_a_wide_quote(conn):
+    from datetime import timedelta
+
+    night, q = _night()
+    submit(conn, i=intent(signal_ts=night - timedelta(seconds=2)), c=ctx(now=night, quotes=q))
+    assert gate.release_queued(conn, account(), policy(), _open(bid="196.00", ask="204.00")) == [("i-1", False)]
+
+
+def test_release_before_the_open_leaves_the_order_queued(conn):
+    from datetime import timedelta
+
+    night, q = _night()
+    submit(conn, i=intent(signal_ts=night - timedelta(seconds=2)), c=ctx(now=night, quotes=q))
+    assert gate.release_queued(conn, account(), policy(), ctx(now=night + timedelta(hours=1), quotes=q)) == []
+    assert row(conn)["state"] == "queued"
+
+
+def test_queued_orders_count_against_the_limits(conn):
+    from datetime import timedelta
+
+    night, q = _night()
+    c = ctx(now=night, quotes=q)
+    results = [submit(conn, i=intent(intent_id=f"n-{k}", signal_ts=night - timedelta(seconds=2)),
+                      a=account(positions={}), c=c) for k in range(6)]
+    assert [r.allowed for r in results] == [True] * 5 + [False]

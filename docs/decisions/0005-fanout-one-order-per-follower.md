@@ -1,6 +1,6 @@
 # 0005: Co-invest fan-out: deterministic copy ids, per-follower gating, per-broker workers
 
-Status: Proposed · Date: 2026-12-11 · Author: Preetham Kukkadapu
+Status: Accepted · Date: 2026-12-11 · Author: Preetham Kukkadapu
 
 ## Context
 Conviction's Co-invest copies a trader's strategy into followers' accounts: copies are sized proportionally,
@@ -18,8 +18,18 @@ calls across different brokers. Some will time out or fail, and each follower mu
 ## Consequences
 `fanout.status()` shows each follower's state (acked / pending / unknown / blocked with reasons). Stated
 limits: there is no futures session calendar, so the gate currently blocks future copies even when they are
-sized correctly (sizing is tested on its own). Sells are not sized against the follower's own holdings, and
-a follower with no position is blocked by `no_shorting`.
+sized correctly (sizing is tested on its own). Sells were not sized against the follower's own holdings (fixed, see the amendment below).
 
 ## How we'd know it's wrong
 Two outbox rows for one `<signal_id>:<follower_id>`, or a stalled broker delaying another broker's followers.
+
+## Amended 2026-12-11, after review
+- **Exits follow the post's own rule.** A leader order can say it closes a fraction of its position
+  (`reduce_fraction`); each follower then closes that fraction of their own position, in whole contracts for
+  futures, and the $1 minimum never goes beyond the whole position. The stated limit above about sells is fixed.
+- **The broker is part of the intent**, stored at first submit, so redeeming an approval or releasing a queued
+  copy can't send it to another broker.
+- **Copies carry the leader's signal time**, so the freshness guard judges the signal, not the moment it was copied.
+- **A leader order that can't be copied** (no limit price, no signal time, a bad fraction) is refused once, for every
+  follower, before anything is written; an error for one follower no longer stops the others.
+- `status()` matches the exact `<signal_id>:` prefix, not a `LIKE` pattern.

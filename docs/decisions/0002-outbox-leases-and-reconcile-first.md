@@ -1,6 +1,6 @@
 # 0002: Transactional outbox, leases, and "look it up before you send it again"
 
-Status: Proposed · Date: 2026-12-11 · Author: Preetham Kukkadapu
+Status: Accepted · Date: 2026-12-11 · Author: Preetham Kukkadapu
 
 ## Context
 Form ADV risks R1/R2: an order "missed, duplicated, delayed". R4: broker outages, rate limits, rejects. The
@@ -36,3 +36,13 @@ confirmed stays visible as unknown until the broker answers. That needs an alert
 ## How we'd know it's wrong
 Any run in which the broker holds more than one order for one intent, or an allowed intent ends with no
 broker order and no `rejected` state.
+
+## Amended 2026-12-11, after review
+- **"Acked" is not "filled".** The outbox now records what the broker last said about an order (status, filled
+  quantity, when it was heard), and the gate counts an accepted order against the limits for what is still open
+  plus anything filled after the account snapshot, until the broker says it is done (`gate.uncounted_qty`).
+  Workers refresh open orders while idle (`worker.refresh_status`). Because the fill time and the snapshot time
+  come from different clocks, a fill heard within 2 s of the snapshot still counts: errors can only block.
+- **A reply that says "accepted" with no order id** is treated as unknown and reconciled, not recorded as acked.
+- **The worker loop survives one bad step:** it logs, backs off, reconnects if the database dropped, and carries
+  on. The row it held keeps its lease and is reconciled like any abandoned send.

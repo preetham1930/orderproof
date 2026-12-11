@@ -41,6 +41,8 @@ class State:
             "partial_fill_ratio": None,  # e.g. "0.5": orders fill only this share
             "latency_ms": 0,
             "fail_5xx_next": 0,  # next N POSTs answer 503 without storing anything
+            "rest_orders": False,  # accept limit orders as 'new' with nothing filled (a resting order)
+            "ack_without_id": False,  # answer 200 with a body that has no order id (a malformed broker reply)
         }
         self.stats = {"post_requests": 0, "accepted": 0, "duplicates_rejected": 0, "rate_limited": 0,
                       "rejected": 0, "lookups": 0, "server_errors": 0}
@@ -113,6 +115,8 @@ async def submit(request: Request):
             return reply(403, {"code": "rejected", "message": f"simulated reject for {body['symbol']}"})
         oid = f"sim-{next(state.seq):08d}"
         ratio = Decimal(f["partial_fill_ratio"]) if f["partial_fill_ratio"] else Decimal(1)
+        if f["rest_orders"] and body.get("type") == "limit":
+            ratio = Decimal(0)
         filled = (qty * ratio).quantize(Decimal("0.0001"))
         order = {
             "id": oid,
@@ -124,7 +128,7 @@ async def submit(request: Request):
             "limit_price": body.get("limit_price"),
             "time_in_force": body.get("time_in_force", "day"),
             "filled_qty": str(filled),
-            "status": "filled" if filled == qty else "partially_filled",
+            "status": "filled" if filled == qty else "new" if filled == 0 else "partially_filled",
             "created_at_monotonic": time.monotonic(),
             "simulated": True,
         }
@@ -139,7 +143,24 @@ async def submit(request: Request):
                 hold = 0
     if hold:
         await asyncio.sleep(hold)  # the order is already stored: the caller's timeout fires *after* acceptance
+    if f["ack_without_id"]:
+        return reply(200, {k: v for k, v in order.items() if k != "id"})
     return reply(200, order)
+
+
+@app.post("/sim/orders/{client_order_id}/{action}")
+async def change_order(client_order_id: str, action: str):
+    """Test hook: fill or cancel a resting order later, as a real market would."""
+    async with state.lock:
+        ids = state.by_client_id.get(client_order_id)
+        if not ids or action not in ("fill", "cancel"):
+            return reply(404, {"code": "not_found"})
+        order = state.orders[ids[0]]
+        if action == "fill":
+            order["filled_qty"], order["status"] = order["qty"], "filled"
+        else:
+            order["status"] = "canceled"
+        return reply(200, order)
 
 
 @app.get("/v2/orders:by_client_order_id")

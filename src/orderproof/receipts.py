@@ -34,7 +34,8 @@ def receipt(conn: psycopg.Connection, intent_id: str) -> dict | None:
         )
     ]
     ob = conn.execute(
-        "SELECT state, broker, client_order_id, broker_order_id, broker_status, attempts, last_error"
+        "SELECT state, broker, client_order_id, broker_order_id, broker_status, attempts, last_error,"
+        " broker_filled_qty"
         " FROM outbox WHERE intent_id = %s", (intent_id,)
     ).fetchone()
     approvals = [
@@ -44,7 +45,7 @@ def receipt(conn: psycopg.Connection, intent_id: str) -> dict | None:
             (intent_id,),
         )
     ]
-    routing = next((e["detail"].get("routing") for e in events if e["event"] == "gated"), None)
+    routing = next((e["detail"].get("routing") for e in events if e["event"] in ("gated", "queued")), None)
     return {
         "intent_id": intent_id,
         "order": payload,
@@ -57,7 +58,7 @@ def receipt(conn: psycopg.Connection, intent_id: str) -> dict | None:
         "approvals": approvals,
         "broker": None if ob is None else {
             "name": ob[1], "client_order_id": ob[2], "order_id": ob[3], "status": ob[4], "attempts": ob[5],
-            "last_error": ob[6],
+            "last_error": ob[6], "filled_qty": None if ob[7] is None else str(ob[7]),
             "simulated": True,  # this build only ever talks to orderproof.broker_sim
         },
         "events": events,

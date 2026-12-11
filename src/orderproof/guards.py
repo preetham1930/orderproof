@@ -65,7 +65,11 @@ def _post_qty(i: OrderIntent, a: AccountState) -> Decimal:
 
 
 def _increases_exposure(i: OrderIntent, a: AccountState) -> bool:
-    return abs(_post_qty(i, a)) > abs(_current_qty(i, a))
+    """True if the order adds risk: a bigger position, or one that crosses zero (long 10, sell 15 = short 5 is a
+    new short, not a smaller position)."""
+    cur, post = _current_qty(i, a), _post_qty(i, a)
+    flips = cur != 0 and post != 0 and (cur > 0) != (post > 0)
+    return flips or abs(post) > abs(cur)
 
 
 def order_price(i: OrderIntent, c: MarketContext) -> Decimal | None:
@@ -127,6 +131,10 @@ def well_formed(i: OrderIntent, a: AccountState, p: Policy, c: MarketContext) ->
 def signal_fresh(i: OrderIntent, a: AccountState, p: Policy, c: MarketContext) -> Decision:
     """R5: data that arrives after the decision should have been made is not a reason to trade."""
     n = "signal_fresh"
+    if i.intent_id in c.released_intents:
+        # Released at the open: freshness was checked when the order was queued (round 1 of its receipt). The
+        # queue exists because the signal fired outside regular hours, so its age now is not a reason to drop it.
+        return _ok(n, "checked when the order was queued")
     age = c.now - i.signal_ts
     if age < -FUTURE_SKEW:
         return _no(n, f"signal timestamp is {-age.total_seconds():.1f} s in the future")

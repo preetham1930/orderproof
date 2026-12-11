@@ -51,3 +51,57 @@ before the milestone was committed.
   runs its statements one after another.
 - **Lesson:** "write, commit, then fix up" is a race even when every test passes. Anything a worker can read must
   be complete at the moment it commits.
+
+### 2026-12-11 · review · "acked" was treated as "filled"
+- **What was wrong:** the gate counted an order the broker had accepted only if it was accepted after the account
+  snapshot. That assumes an accepted order is a filled one. A resting limit order is accepted, still open, and in
+  no position yet, so it dropped out of the limits: two $1,800 orders both passed a $2,000 position cap. The README
+  said "orders in flight count against limits".
+- **How it was found:** a code review before applying asked what "acked" means for a limit order, and a probe
+  test reproduced it with the simulator leaving orders resting.
+- **Fix:** the outbox keeps what the broker last said (status, filled quantity, when it was heard). An accepted
+  order counts for what is still open plus anything filled after the snapshot, until the broker says it is done.
+  Workers refresh open orders while idle. A fill heard within 2 s of the snapshot still counts, because the two
+  times come from different clocks (see the next entry).
+- **Lesson:** a state name is a claim. "Acked" says the broker has the order, not that the money is spent.
+
+### 2026-12-11 · review · a test that passed alone and failed in the full run
+- **What was wrong:** the new test for "a filled order stops counting" passed on its own and failed in the full
+  suite. It compared a fill time written by Postgres's clock (in Docker) with a snapshot time from Python's clock.
+- **How it was found:** the full suite was run twice before believing it.
+- **Fix:** the test takes both times from the database. The code now treats a fill as part of a snapshot only if it
+  was heard at least 2 s before it, so disagreeing clocks can only over-count (block), never let an order through.
+- **Lesson:** two timestamps from two clocks are not comparable to the millisecond. Pick the direction errors go.
+
+### 2026-12-11 · review · an approved co-invest copy lost its broker
+- **What was wrong:** redeeming an approval wrote the outbox row without the follower's broker, so it went to the
+  `default` broker's workers. Same class as the M7 entry above, in a different code path.
+- **How it was found:** a code review asked where every outbox row gets its broker; a probe test reproduced it.
+- **Fix:** the broker is stored with the intent at first submit and read from there by every later step
+  (approval, release). The append-only trigger keeps it from changing.
+- **Lesson:** after fixing a bug, look for the same bug in every other place that writes the same row.
+
+### 2026-12-11 · review · "sell half" did not sell half
+- **What was wrong:** co-invest sized every copy, sells included, by account ratio. Conviction's post says "they
+  sell half the position, you sell half of yours". Once a follower's account had grown, a "sell half" sold their
+  whole position; in other cases it would try to sell more than they held.
+- **How it was found:** a code review read the sizing against the wording of the public Co-invest post.
+- **Fix:** a leader order can say it closes a fraction of its position; each follower then closes that fraction of
+  their own position (whole contracts for futures; the $1 minimum never goes beyond the whole position).
+- **Lesson:** sizing a new position and sizing an exit are different rules. Test the exit separately.
+
+### 2026-12-11 · review · smaller issues from the same review
+- Copies were stamped with the current time, so a stale leader signal looked fresh to every follower. Copies now
+  carry the leader's signal time.
+- A leader order without a limit price crashed the fan-out loop part way through the followers. The leader order is
+  now checked once, up front, and one follower's error no longer stops the others.
+- An overnight order was sent at the open on the decision made the night before. Queued orders now wait as
+  `queued`; at the open, `release_queued` gates them again on the account and quotes of the open.
+- The worker loop stopped on the first unexpected error, for example a broker "accepted" reply with no order id.
+  That reply is now treated as unknown and reconciled, and the loop logs errors and carries on.
+- With short selling allowed, going from long 10 to short 5 counted as "reducing" a position, so it passed the
+  daily loss limit. Crossing zero now counts as new risk.
+- `fanout.status` matched copies with `LIKE`, so `_` or `%` in a signal id matched other signals. It now matches the
+  exact prefix.
+- The receipt API had no authentication behind a public load balancer (Terraform). Receipts now need a bearer
+  token, the ALB is internal, and the token lives in Secrets Manager.

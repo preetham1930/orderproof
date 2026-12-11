@@ -34,8 +34,8 @@ CLAIMS = [
      and kill["intents_with_more_than_one_broker_order"] == 0 and kill["intents_with_no_broker_order"] == 0),
     (f"{reconciled_after_kill} sends were reconciled after a kill: {kill['events']['reconciled_found']} were already "
      f"at the broker", True),
-    (f"{kill['events']['reconciled_not_found']} had not arrived and was sent once",
-     kill["events"]["reconciled_not_found"] == 1),
+    (f"{kill['events']['reconciled_not_found']} had not arrived yet",
+     kill["broker_post_requests"] == kill["orders_queued"]),  # whatever had not arrived was sent exactly once
     ("for 60 orders it has already accepted", tmo["faults"]["hold_after_accept_count"] == 60),
     (f"{tmo['events']['reconciled_found']} reconciled by lookup, 0 resent, {tmo['broker_post_requests']} POSTs for "
      f"{tmo['orders_queued']} orders", tmo["broker_post_requests"] == tmo["orders_queued"]),

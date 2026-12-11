@@ -90,7 +90,7 @@ resource "aws_route_table_association" "private" {
   route_table_id = aws_route_table.private.id
 }
 
-# --- security groups: only the ALB is reachable from the internet; only tasks reach the database -------
+# --- security groups: the ALB is internal (reachable only inside the VPC); only tasks reach the database --
 
 resource "aws_security_group" "alb" {
   name   = "${var.name}-alb"
@@ -99,7 +99,7 @@ resource "aws_security_group" "alb" {
     from_port   = 80
     to_port     = 80
     protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
+    cidr_blocks = [aws_vpc.main.cidr_block]
   }
   egress {
     from_port   = 0
@@ -246,8 +246,15 @@ resource "aws_iam_role_policy_attachment" "execution" {
 data "aws_iam_policy_document" "read_db_secret" {
   statement {
     actions   = ["secretsmanager:GetSecretValue"]
-    resources = [aws_db_instance.main.master_user_secret[0].secret_arn]
+    resources = [aws_db_instance.main.master_user_secret[0].secret_arn, aws_secretsmanager_secret.api_token.arn]
   }
+}
+
+# Bearer token for the receipt API. Its value is set out of band (console or CLI), never in code or state.
+# Until it is set, the API task can't start, and the API refuses receipts without it anyway.
+resource "aws_secretsmanager_secret" "api_token" {
+  name        = "${var.name}-api-token"
+  description = "Bearer token for the orderproof receipt API"
 }
 
 resource "aws_iam_role_policy" "read_db_secret" {
@@ -286,6 +293,8 @@ locals {
     { name = "PGUSER", valueFrom = "${local.secret}:username::" },
     { name = "PGPASSWORD", valueFrom = "${local.secret}:password::" },
   ]
+  api_secrets = concat(local.db_secrets, [{ name = "ORDERPROOF_API_TOKEN", valueFrom = aws_secretsmanager_secret.api_token.arn }])
+
   logs = {
     logDriver = "awslogs"
     options = {
@@ -310,7 +319,7 @@ resource "aws_ecs_task_definition" "api" {
     essential        = true
     portMappings     = [{ containerPort = 8000 }]
     environment      = local.db_env
-    secrets          = local.db_secrets
+    secrets          = local.api_secrets
     logConfiguration = local.logs
   }])
 }
@@ -335,10 +344,13 @@ resource "aws_ecs_task_definition" "worker" {
   }])
 }
 
+# Internal: the receipt API is for operators and services inside the VPC. Exposing it publicly would need a
+# domain, an ACM certificate and a 443 listener, which this build does not have.
 resource "aws_lb" "main" {
   name               = var.name
+  internal           = true
   load_balancer_type = "application"
-  subnets            = aws_subnet.public[*].id
+  subnets            = aws_subnet.private[*].id
   security_groups    = [aws_security_group.alb.id]
 }
 
@@ -353,7 +365,7 @@ resource "aws_lb_target_group" "api" {
   }
 }
 
-# HTTP only: there is no domain or ACM certificate in this build. A real deployment adds a 443 listener.
+# HTTP inside the VPC only (the ALB is internal). There is no domain or ACM certificate in this build.
 resource "aws_lb_listener" "http" {
   load_balancer_arn = aws_lb.main.arn
   port              = 80
