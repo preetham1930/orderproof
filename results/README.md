@@ -22,8 +22,10 @@ so any duplicate the outbox lets through would show up as a second broker order.
 
 Field meanings:
 - `hard_kills`: workers killed with TerminateProcess (Windows) / SIGKILL (Linux). No cleanup code runs.
-- `rows_abandoned_mid_send`: outbox rows left in `sending` by a worker at the moment it was killed (counted per
-  worker incarnation, so no row is counted twice).
+- `rows_abandoned_mid_send`: outbox rows left in `sending` by a worker, counted right after it was killed (per
+  worker incarnation, so no row is counted twice). This can **undercount**: in the recorded run it says 22 while 23
+  rows were reconciled afterwards. The likely cause (not verified) is a claim whose COMMIT reached Postgres just after the kill.
+  The README therefore quotes the reconcile events, which come from the database and are exact.
 - `events.reconciled_found`: rows whose order was found at the broker by `client_order_id` and recorded without
   a second POST.
 - `intents_with_more_than_one_broker_order`, `broker_orders_beyond_one_per_intent`, `intents_with_no_broker_order`:

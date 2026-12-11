@@ -1,6 +1,6 @@
 # 0001: Guards are pure functions and fail closed
 
-Status: Accepted · Date: 2026-12-11 · Decided by: Preetham
+Status: Proposed · Date: 2026-12-11 · Author: Preetham Kukkadapu
 
 ## Context
 Conviction's FAQ promises that "every order an agent proposes passes through deterministic guardrails". Their

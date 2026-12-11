@@ -1,6 +1,6 @@
 # 0004: Approvals are Ed25519-signed, single-use, expiring tokens bound to the order hash
 
-Status: Accepted · Date: 2026-12-11 · Decided by: Preetham
+Status: Proposed · Date: 2026-12-11 · Author: Preetham Kukkadapu
 
 ## Context
 Conviction offers optional approval before each live trade, by email or text. An approval must mean "this

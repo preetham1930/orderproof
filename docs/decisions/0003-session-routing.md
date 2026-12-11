@@ -1,6 +1,6 @@
 # 0003: 23/5 sessions: one calendar rule, two routing modes, and fail closed outside the calendar
 
-Status: Accepted · Date: 2026-12-11 · Decided by: Preetham
+Status: Proposed · Date: 2026-12-11 · Author: Preetham Kukkadapu
 
 ## Context
 US stocks went 23/5 on 6 Dec 2026. Conviction's public page says that overnight only limit orders are

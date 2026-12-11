@@ -1,6 +1,6 @@
 # NNNN: title
 
-Status: Proposed | Accepted · Date: YYYY-MM-DD · Decided by: Preetham
+Status: Proposed | Accepted · Date: YYYY-MM-DD · Author: ...
 
 ## Context
 What forces the decision. Link the risk (R1–R11 from Conviction's public Form ADV brochure) if there is one.

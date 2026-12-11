@@ -1,6 +1,6 @@
 # 0002: Transactional outbox, leases, and "look it up before you send it again"
 
-Status: Accepted · Date: 2026-12-11 · Decided by: Preetham
+Status: Proposed · Date: 2026-12-11 · Author: Preetham Kukkadapu
 
 ## Context
 Form ADV risks R1/R2: an order "missed, duplicated, delayed". R4: broker outages, rate limits, rejects. The

@@ -1,6 +1,6 @@
 # 0005: Co-invest fan-out: deterministic copy ids, per-follower gating, per-broker workers
 
-Status: Accepted · Date: 2026-12-11 · Decided by: Preetham
+Status: Proposed · Date: 2026-12-11 · Author: Preetham Kukkadapu
 
 ## Context
 Conviction's Co-invest copies a trader's strategy into followers' accounts: copies are sized proportionally,

@@ -1,6 +1,6 @@
 {
   "scenario": "broken_claim",
-  "when_utc": "2026-12-11 04:49",
+  "when_utc": "2026-12-11 05:26",
   "machine": "Windows 10, Intel64 Family 6 Model 141 Stepping 1, GenuineIntel",
   "python": "3.11.7",
   "orders_queued": 500,
@@ -16,24 +16,24 @@
   "outbox_states": {
     "acked": 500
   },
-  "broker_orders_accepted": 934,
-  "broker_post_requests": 934,
+  "broker_orders_accepted": 959,
+  "broker_post_requests": 959,
   "broker_429s": 0,
-  "intents_with_more_than_one_broker_order": 373,
+  "intents_with_more_than_one_broker_order": 372,
   "intents_with_no_broker_order": 0,
-  "broker_orders_beyond_one_per_intent": 434,
+  "broker_orders_beyond_one_per_intent": 459,
   "events": {
     "reconciled_found": 0,
     "reconciled_not_found": 0,
     "reconcile_unknown": 0,
     "rate_limited": 0,
-    "stale_write_ignored": 434
+    "stale_write_ignored": 459
   },
-  "elapsed_s": 2.95,
-  "orders_per_s": 169.3,
+  "elapsed_s": 2.92,
+  "orders_per_s": 171.1,
   "last_claim_to_ack_ms": {
-    "p50": 5.0,
-    "p99": 8.6,
+    "p50": 4.4,
+    "p99": 8.3,
     "n": 500
   },
   "passed": false
