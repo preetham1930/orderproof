@@ -18,5 +18,5 @@ reviewed, then a local commit. Design decisions are recorded in `docs/decisions/
 | M5 | 23/5 session engine: overnight limit-only, 8–9 PM pause, 9 PM rollover, holidays, quote-age/spread guard | done |
 | M6 | Signed approvals: single-use, expiring, bound to the order hash | done |
 | M7 | Co-invest fan-out: proportional sizing, $1 minimum, micro futures, one order per follower | done |
-| M8 | Untrusted-post red team: hostile drafts must still be blocked by the gate | |
+| M8 | Untrusted-post red team: hostile drafts must still be blocked by the gate | done |
 | M9 | Append-only order receipts, Terraform (validate only), README, FOR_CONVICTION | |
