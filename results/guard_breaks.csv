@@ -1,0 +1,14 @@
+break,tests_failed,tests_passed,caught
+well_formed,18,40,True
+signal_fresh,2,56,True
+max_order_notional,4,54,True
+daily_loss_limit,2,56,True
+account_stop,2,56,True
+allowed_assets,2,56,True
+position_limit,1,57,True
+sector_exposure,2,56,True
+cooldown,1,57,True
+earnings_blackout,3,55,True
+no_shorting,3,55,True
+approval_required,2,56,True
+fail_open,1,57,True

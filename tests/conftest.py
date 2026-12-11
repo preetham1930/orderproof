@@ -13,6 +13,33 @@ import pytest
 DEFAULT_URL = "postgresql://orderproof:orderproof@127.0.0.1:55432/orderproof"
 
 
+def pytest_configure(config):
+    """Guard-break hook, used only by scripts/break_guards.py.
+
+    ORDERPROOF_BREAK=<guard name> replaces that guard with one that always says yes.
+    ORDERPROOF_BREAK=fail_open makes a guard that raises count as a yes.
+    The production code has no such switch; the break exists only inside this test process.
+    """
+    target = os.environ.get("ORDERPROOF_BREAK")
+    if not target:
+        return
+    from orderproof import guards
+    from orderproof.models import Decision
+
+    if target == "fail_open":
+        guards._error_decision = lambda name, exc: Decision(name, True, "BROKEN: exception ignored")
+        return
+    names = [n for n, _ in guards.REGISTRY]
+    if target not in names:
+        raise pytest.UsageError(f"ORDERPROOF_BREAK={target!r} is not a guard: {names}")
+
+    def always_yes(*_args, _n=target):
+        return Decision(_n, True, "BROKEN: always yes")
+
+    guards.REGISTRY[names.index(target)] = (target, always_yes)
+    setattr(guards, target, always_yes)
+
+
 def db_url() -> str:
     return os.environ.get("ORDERPROOF_DB_URL", DEFAULT_URL)
 

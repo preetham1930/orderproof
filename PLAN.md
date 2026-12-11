@@ -11,7 +11,7 @@ reviewed, then a local commit. Design decisions are recorded in `docs/decisions/
 | M | Scope | Status |
 |---|---|---|
 | M0 | Skeleton: package, Postgres in Docker, migration runner, CI workflow | done |
-| M1 | Deterministic guardrails as pure functions, fail closed, property tests, guard-break script | |
+| M1 | Deterministic guardrails as pure functions, fail closed, property tests, guard-break script | done |
 | M2 | Broker simulator (labelled): client order IDs, lookup, timeout-after-accept, 429, reject, partial fill | |
 | M3 | Transactional outbox, multi-process workers (`FOR UPDATE SKIP LOCKED`), reconcile-before-resend | |
 | M4 | Chaos (hard kill mid-send, 429 storms) and measured throughput/latency | |
