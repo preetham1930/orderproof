@@ -1,0 +1,41 @@
+[project]
+name = "orderproof"
+version = "0.1.0"
+description = "The path between 'the trading agent decided' and 'the broker got the order': deterministic guardrails, exactly-once submission, receipts. Broker is a labelled simulator."
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "psycopg[binary]>=3.2",
+    "psycopg-pool>=3.2",
+    "httpx>=0.27",
+    "tzdata",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-timeout", "hypothesis>=6", "ruff>=0.6"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+orderproof = ["migrations/*.sql", "data/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+timeout = 300
+markers = [
+    "db: needs PostgreSQL (ORDERPROOF_DB_URL)",
+    "slow: chaos and load runs",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
