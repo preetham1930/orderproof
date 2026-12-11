@@ -1,0 +1,207 @@
+"""The outbox: an allowed order is sent exactly once, and a doubtful send is reconciled, never resent blindly.
+
+These tests drive one worker step at a time in this process. tests/test_workers_multiprocess.py runs real
+worker processes; tests/test_chaos.py (M4) kills them.
+"""
+
+from dataclasses import replace
+from decimal import Decimal as D
+
+import httpx
+import pytest
+
+from orderproof import gate, worker
+from orderproof.broker_client import BrokerClient
+from tests.factories import account, ctx, intent, policy
+
+pytestmark = pytest.mark.db
+
+
+def faults(url, **kw):
+    httpx.post(f"{url}/sim/faults", json=kw).raise_for_status()
+
+
+def sim_stats(url):
+    return httpx.get(f"{url}/sim/stats").json()
+
+
+def row(conn, intent_id="i-1"):
+    r = conn.execute(
+        "SELECT state, attempts, broker_order_id, lease_owner, not_before > now() FROM outbox WHERE intent_id=%s",
+        (intent_id,),
+    ).fetchone()
+    keys = ["state", "attempts", "broker_order_id", "lease_owner", "waiting"]
+    return None if r is None else dict(zip(keys, r, strict=True))
+
+
+def events(conn, intent_id="i-1"):
+    return [e for (e,) in conn.execute("SELECT event FROM order_events WHERE intent_id=%s ORDER BY id", (intent_id,))]
+
+
+def step(conn, broker_url, wid="w1", timeout_s=2.0, lease_s=10):
+    """Claim one row and process it. Returns the claimed intent_id or None."""
+    c = worker.claim_one(conn, wid, lease_s)
+    if c is None:
+        return None
+    worker.process(conn, c, BrokerClient(broker_url, timeout_s=timeout_s), wid)
+    return c.intent_id
+
+
+def submit(conn, i=None, a=None, p=None, c=None):
+    return gate.submit_intent(conn, i or intent(), a or account(), p or policy(), c or ctx())
+
+
+# --- the gate writes intent, decisions and outbox row together --------------------------------------
+
+def test_allowed_intent_gets_one_pending_outbox_row(conn):
+    result = submit(conn)
+    assert result.allowed
+    assert row(conn)["state"] == "pending"
+    n = conn.execute("SELECT count(*) FROM guard_decisions WHERE intent_id='i-1'").fetchone()[0]
+    assert n == len(result.decisions) == 12
+
+
+def test_blocked_intent_is_recorded_with_reasons_but_never_queued(conn):
+    result = submit(conn, i=intent(symbol="TSLA"))
+    assert not result.allowed
+    assert row(conn) is None
+    bad = conn.execute("SELECT guard FROM guard_decisions WHERE intent_id='i-1' AND NOT ok").fetchall()
+    assert ("allowed_assets",) in bad
+
+
+def test_submitting_the_same_intent_twice_queues_it_once(conn):
+    submit(conn)
+    submit(conn)
+    assert conn.execute("SELECT count(*) FROM outbox").fetchone()[0] == 1
+
+
+def test_same_intent_id_with_different_content_is_refused(conn):
+    submit(conn)
+    with pytest.raises(gate.IntentConflict):
+        submit(conn, i=intent(qty=D("3")))
+
+
+def test_client_order_id_is_deterministic_from_intent_id():
+    assert gate.client_order_id("i-1") == gate.client_order_id("i-1")
+    assert gate.client_order_id("i-1") != gate.client_order_id("i-2")
+    assert len(gate.client_order_id("i-1")) <= 48
+
+
+# --- the worker -------------------------------------------------------------------------------
+
+def test_happy_path_sends_once_and_records_the_broker_id(conn, broker):
+    submit(conn)
+    assert step(conn, broker) == "i-1"
+    r = row(conn)
+    assert r["state"] == "acked" and r["broker_order_id"].startswith("sim-")
+    assert step(conn, broker) is None  # nothing left to claim
+    assert sim_stats(broker)["post_requests"] == 1
+
+
+def test_timeout_after_broker_accepted_is_reconciled_without_a_resend(conn, broker):
+    faults(broker, hold_after_accept_s=1.0, hold_after_accept_count=1, dedupe=False)
+    submit(conn)
+    step(conn, broker, timeout_s=0.2)
+    assert row(conn)["state"] == "unknown"
+    conn.execute("UPDATE outbox SET not_before = now()")  # skip the backoff wait
+    step(conn, broker)
+    assert row(conn)["state"] == "acked"
+    s = sim_stats(broker)
+    assert s["post_requests"] == 1, "a doubtful send must be looked up, not resent"
+    assert s["accepted"] == 1
+    assert "reconciled_found" in events(conn)
+
+
+def test_unknown_and_not_at_broker_is_sent_again(conn, broker):
+    faults(broker, fail_5xx_next=1)
+    submit(conn)
+    step(conn, broker)
+    assert row(conn)["state"] == "unknown"
+    conn.execute("UPDATE outbox SET not_before = now()")
+    step(conn, broker)
+    assert row(conn)["state"] == "acked"
+    assert sim_stats(broker)["accepted"] == 1
+    assert "reconciled_not_found" in events(conn)
+
+
+def test_unknown_stays_unknown_while_the_broker_cannot_be_asked(conn, broker):
+    from tests.conftest import free_port
+
+    submit(conn)
+    dead = f"http://127.0.0.1:{free_port()}"
+    step(conn, dead, timeout_s=0.3)
+    assert row(conn)["state"] == "unknown"
+    conn.execute("UPDATE outbox SET not_before = now()")
+    step(conn, dead, timeout_s=0.3)  # lookup fails too: must not guess
+    assert row(conn)["state"] == "unknown"
+    assert sim_stats(broker)["post_requests"] == 0
+
+
+def test_rate_limit_waits_for_retry_after(conn, broker):
+    faults(broker, rate_limit_per_s=1)
+    httpx.post(f"{broker}/v2/orders", json={"client_order_id": "x", "symbol": "AAPL", "side": "buy", "qty": "1"})
+    submit(conn)
+    step(conn, broker)
+    r = row(conn)
+    assert r["state"] == "pending" and r["waiting"], "a 429 is 'not taken': wait, then send normally"
+    assert step(conn, broker) is None, "not claimable before Retry-After"
+
+
+def test_reject_is_final_and_never_retried(conn, broker):
+    faults(broker, reject_symbols=["AAPL"])
+    submit(conn)
+    step(conn, broker)
+    assert row(conn)["state"] == "rejected"
+    conn.execute("UPDATE outbox SET not_before = now()")
+    assert step(conn, broker) is None
+
+
+def test_a_row_held_by_a_live_lease_is_not_claimable(conn, broker):
+    submit(conn)
+    assert worker.claim_one(conn, "w1", 30) is not None
+    assert worker.claim_one(conn, "w2", 30) is None
+
+
+def test_an_abandoned_send_is_reconciled_after_its_lease_expires(conn, broker):
+    """A worker claimed the row, sent the order, then died before recording anything."""
+    submit(conn)
+    c = worker.claim_one(conn, "w-dead", 30)
+    BrokerClient(broker).submit(c.broker_request)  # the dead worker's send reached the broker
+    conn.execute("UPDATE outbox SET lease_until = now() - interval '1 second'")
+    faults(broker, dedupe=False)  # prove the outbox, not the broker's dedupe, prevents the second order
+    assert step(conn, broker, wid="w2") == "i-1"
+    assert row(conn)["state"] == "acked"
+    assert sim_stats(broker)["accepted"] == 1
+
+
+def test_a_late_write_from_a_worker_that_lost_its_lease_is_ignored(conn, broker):
+    submit(conn)
+    slow = worker.claim_one(conn, "w-slow", 30)
+    conn.execute("UPDATE outbox SET lease_until = now() - interval '1 second'")
+    step(conn, broker, wid="w-fast")  # takes over and finishes
+    assert row(conn)["state"] == "acked"
+    # w-slow wakes up and tries to record a (stale) outcome
+    worker.process(conn, slow, BrokerClient(broker), "w-slow")
+    r = row(conn)
+    assert r["state"] == "acked" and r["lease_owner"] is None
+    assert "stale_write_ignored" in events(conn)
+    assert sim_stats(broker)["accepted"] == 1
+
+
+def test_partial_fill_is_acked_with_the_broker_status(conn, broker):
+    faults(broker, partial_fill_ratio="0.5")
+    submit(conn)
+    step(conn, broker)
+    st = conn.execute("SELECT broker_status FROM outbox").fetchone()[0]
+    assert st == "partially_filled"
+
+
+def test_event_trail_tells_the_story(conn, broker):
+    submit(conn)
+    step(conn, broker)
+    assert events(conn) == ["gated", "claimed", "sent", "acked"]
+
+
+def test_blocked_intent_event_trail(conn):
+    submit(conn, i=replace(intent(), symbol="TSLA"))
+    assert events(conn) == ["blocked"]
