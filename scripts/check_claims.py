@@ -55,6 +55,13 @@ CLAIMS = [
     (f"**{rt['hostile_cases_passed']} held** ({rt['stopped_by_parser']} by the draft parser, "
      f"{rt['stopped_by_gate']} by the gate); {rt['benign_controls_passed']} of {rt['benign_controls']} benign "
      "controls allowed", rt["hostile_cases_passed"] == rt["hostile_cases"]),
+    # the headline strip at the top of the README
+    (f"across {kill['hard_kills']} hard worker kills, {kill['orders_queued']} orders",
+     kill["intents_with_more_than_one_broker_order"] == 0 and kill["intents_with_no_broker_order"] == 0),
+    (f"**{sum(r['caught'] == 'True' for r in breaks)} / {len(breaks)}** guard breaks caught",
+     all(r["caught"] == "True" for r in breaks)),
+    (f"**{rt['hostile_cases_passed']} / {rt['hostile_cases']}** hostile posts held",
+     rt["hostile_cases_passed"] == rt["hostile_cases"]),
 ]
 
 
