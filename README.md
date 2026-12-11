@@ -32,11 +32,13 @@ approvals, co-invest fan-out, and an append-only receipt for every order.
 > have no inside knowledge of their systems. **The broker is a labelled simulator**
 > ([`broker_sim.py`](src/orderproof/broker_sim.py)) modelled on the shape of public broker APIs. Nothing here has
 > touched a real broker, a real market or real money. It is not production software.
+> I built it with Claude Code as my coding agent; [how I built it](#how-i-built-it) explains how I kept it honest.
 
 ## Contents
 
-[Architecture](#architecture) · [Results](#results) · [How it works](#how-it-works) · [Quickstart](#quickstart) ·
-[Project layout](#project-layout) · [Design decisions](#design-decisions) · [Limitations](#limitations)
+[Architecture](#architecture) · [Results](#results) · [How I built it](#how-i-built-it) ·
+[How it works](#how-it-works) · [Quickstart](#quickstart) · [Project layout](#project-layout) ·
+[Design decisions](#design-decisions) · [Limitations](#limitations)
 
 ## Architecture
 
@@ -92,6 +94,25 @@ Every number below is checked against the recorded run by [`scripts/check_claims
 > [!NOTE]
 > The negative control is the point of the chaos suite: remove one clause and the harness finds 461 duplicate
 > orders, while the application's own tables look perfectly healthy. A test that can't fail proves nothing.
+
+## How I built it
+
+I built orderproof with **Claude Code** as my coding agent. That is the job as I see it at an agent company:
+agents write much of the code, and the engineer owns what ships. So I treated the agent's output the way
+orderproof treats a trading agent's draft: useful, fast, and **never trusted on its own word**. Every claim here had
+to survive something built to break it.
+
+| What I owned | The evidence |
+|---|---|
+| **What to build, and why.** I picked the problem from the risks Conviction discloses in its Form ADV, and kept the build to the path that has to be right: from "the agent decided" to "the broker got the order" | [`FOR_CONVICTION.md`](FOR_CONVICTION.md) maps each risk to code and a test |
+| **The design.** Every decision is written down with the options considered and how we'd know it's wrong, and accepted by me | [`docs/decisions/`](docs/decisions/) (6 records) |
+| **Proof, not reports.** No guard counts until removing it makes a test fail. Every chaos and red-team suite has a negative control that must fail. The broker's own duplicate check stays off, so the outbox has to hold alone | [`break_guards.py`](scripts/break_guards.py): 15 / 15 · negative control: 461 extra orders · [`results/`](results/) |
+| **Numbers that can't drift.** Every figure in this README is checked by a script against the recorded run it came from | [`check_claims.py`](scripts/check_claims.py) |
+| **Review, then fix.** I had the finished build reviewed. It found 10 issues, including one that let an accepted-but-unfilled order slip past a limit. I fixed all 10 and added a regression test for each code fix | [`BUG_LOG.md`](BUG_LOG.md) |
+| **Run it myself.** I re-ran the full suite, the guard breaks, the chaos kills, the negative control and the red team from a fresh clone of this repo | 206 tests · 0 duplicates and 0 lost in 40 hard kills |
+
+The commit history shows the pace. The tests, the negative controls and the review show the rigour. That
+combination is what I'd bring: build at agent speed, and make the guarantees hold anyway.
 
 ## How it works
 
