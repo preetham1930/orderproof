@@ -1,0 +1,42 @@
+{
+  "scenario": "kill",
+  "when_utc": "2026-12-11 04:47",
+  "machine": "Windows 10, Intel64 Family 6 Model 141 Stepping 1, GenuineIntel",
+  "python": "3.11.7",
+  "orders_queued": 500,
+  "worker_processes": 4,
+  "lease_s": 3.0,
+  "http_timeout_s": 1.0,
+  "faults": {
+    "dedupe": false,
+    "latency_ms": 20,
+    "hold_after_accept_s": 0.15
+  },
+  "hard_kills": 40,
+  "kills_that_abandoned_a_send": 23,
+  "rows_abandoned_mid_send": 23,
+  "outbox_states": {
+    "acked": 500
+  },
+  "broker_orders_accepted": 500,
+  "broker_post_requests": 500,
+  "broker_429s": 0,
+  "intents_with_more_than_one_broker_order": 0,
+  "intents_with_no_broker_order": 0,
+  "broker_orders_beyond_one_per_intent": 0,
+  "events": {
+    "reconciled_found": 23,
+    "reconciled_not_found": 0,
+    "reconcile_unknown": 0,
+    "rate_limited": 0,
+    "stale_write_ignored": 0
+  },
+  "elapsed_s": 30.66,
+  "orders_per_s": 16.3,
+  "last_claim_to_ack_ms": {
+    "p50": 191.0,
+    "p99": 221.0,
+    "n": 500
+  },
+  "passed": true
+}
