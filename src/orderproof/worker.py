@@ -33,8 +33,9 @@ CLAIM_SQL = """
 WITH c AS (
     SELECT intent_id, state AS prev_state
     FROM outbox
-    WHERE (state IN ('pending', 'unknown') AND not_before <= now())
-       OR (state = 'sending' AND lease_until < now())
+    WHERE broker = %(broker)s
+      AND ((state IN ('pending', 'unknown') AND not_before <= now())
+           OR (state = 'sending' AND lease_until < now()))
     ORDER BY created_at
     FOR UPDATE SKIP LOCKED
     LIMIT 1
@@ -65,10 +66,10 @@ def _event(conn, intent_id: str, actor: str, event: str, detail: dict | None = N
     )
 
 
-def claim_one(conn: psycopg.Connection, wid: str, lease_s: float) -> Claimed | None:
+def claim_one(conn: psycopg.Connection, wid: str, lease_s: float, broker: str = "default") -> Claimed | None:
     token = f"{wid}:{uuid.uuid4().hex[:12]}"
     with conn.transaction():
-        r = conn.execute(CLAIM_SQL, {"token": token, "lease": lease_s}).fetchone()
+        r = conn.execute(CLAIM_SQL, {"token": token, "lease": lease_s, "broker": broker}).fetchone()
         if r is None:
             return None
         c = Claimed(r[0], r[1], r[2], r[3], r[4], token)
@@ -141,14 +142,14 @@ def process(conn: psycopg.Connection, c: Claimed, broker: BrokerClient, wid: str
 
 
 def run(db_url: str, broker_url: str, wid: str, lease_s: float = 10, timeout_s: float = 2.0,
-        idle_exit_s: float | None = None, poll_s: float = 0.02) -> int:
+        idle_exit_s: float | None = None, poll_s: float = 0.02, broker_name: str = "default") -> int:
     """Loop until killed (or idle for idle_exit_s). Returns the number of rows processed."""
     done = 0
     idle_since = None
     broker = BrokerClient(broker_url, timeout_s=timeout_s)
     with psycopg.connect(db_url, autocommit=True) as conn:
         while True:
-            c = claim_one(conn, wid, lease_s)
+            c = claim_one(conn, wid, lease_s, broker_name)
             if c is None:
                 if idle_exit_s is not None:
                     idle_since = idle_since or time.monotonic()
@@ -169,8 +170,9 @@ def main() -> None:
     ap.add_argument("--lease", type=float, default=10)
     ap.add_argument("--timeout", type=float, default=2.0)
     ap.add_argument("--idle-exit", type=float, default=None)
+    ap.add_argument("--broker-name", default="default", help="claim only outbox rows routed to this broker")
     a = ap.parse_args()
-    n = run(a.db, a.broker, a.id, a.lease, a.timeout, a.idle_exit)
+    n = run(a.db, a.broker, a.id, a.lease, a.timeout, a.idle_exit, broker_name=a.broker_name)
     print(f"{a.id} processed {n}")
 
 

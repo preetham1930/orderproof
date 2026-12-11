@@ -60,7 +60,7 @@ def broker_request(i: OrderIntent, trading_session: str = "regular") -> dict:
 
 
 def _record(conn, i: OrderIntent, p: Policy, c: MarketContext, result: GateResult, h: str, round_: int,
-            extra_event: str | None = None) -> None:
+            extra_event: str | None = None, broker: str = "default") -> None:
     """Write one round of decisions and, if allowed, the outbox row. Caller holds the transaction."""
     conn.cursor().executemany(
         "INSERT INTO guard_decisions (intent_id, round, seq, guard, ok, reason) VALUES (%s, %s, %s, %s, %s, %s)",
@@ -71,9 +71,9 @@ def _record(conn, i: OrderIntent, p: Policy, c: MarketContext, result: GateResul
         r = session.route(i, p, c.now)  # cannot raise here: session_rules already ran it and said yes
         req = broker_request(i, r.session)
         conn.execute(
-            "INSERT INTO outbox (intent_id, client_order_id, broker_request, state, not_before)"
-            " VALUES (%s, %s, %s, 'pending', COALESCE(%s, now()))",
-            (i.intent_id, req["client_order_id"], Jsonb(req), r.send_at),
+            "INSERT INTO outbox (intent_id, client_order_id, broker_request, state, not_before, broker)"
+            " VALUES (%s, %s, %s, 'pending', COALESCE(%s, now()), %s)",
+            (i.intent_id, req["client_order_id"], Jsonb(req), r.send_at, broker),
         )
         conn.execute("UPDATE order_intents SET allowed = true WHERE intent_id = %s", (i.intent_id,))
         event = "gated"
@@ -91,8 +91,10 @@ def _record(conn, i: OrderIntent, p: Policy, c: MarketContext, result: GateResul
 
 
 def submit_intent(
-    conn: psycopg.Connection, i: OrderIntent, a: AccountState, p: Policy, c: MarketContext
+    conn: psycopg.Connection, i: OrderIntent, a: AccountState, p: Policy, c: MarketContext, broker: str = "default"
 ) -> GateResult:
+    """`broker` names the broker this account trades through; it is written with the outbox row, in the same
+    transaction, so no worker for another broker can ever see the row."""
     result = guards.evaluate(i, a, p, c)
     h = order_hash(i)
     with conn.transaction():
@@ -113,7 +115,7 @@ def submit_intent(
                 (i.intent_id, i.intent_id),
             ).fetchall()
             return GateResult(tuple(Decision(*r) for r in rows), expected_guards=len(rows))
-        _record(conn, i, p, c, result, h, round_=1)
+        _record(conn, i, p, c, result, h, round_=1, broker=broker)
     return result
 
 
