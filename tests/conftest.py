@@ -60,6 +60,52 @@ def dburl():
     return url
 
 
+def free_port() -> int:
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def start_broker_sim(port: int):
+    """Start the broker SIMULATOR as its own OS process, so it outlives any worker we kill."""
+    import subprocess
+    import sys
+    import time
+
+    import httpx
+
+    proc = subprocess.Popen([sys.executable, "-m", "orderproof.broker_sim", "--port", str(port)])
+    url = f"http://127.0.0.1:{port}"
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        try:
+            if httpx.get(f"{url}/sim/health", timeout=0.5).status_code == 200:
+                return proc, url
+        except httpx.HTTPError:
+            time.sleep(0.1)
+    proc.kill()
+    raise RuntimeError("broker simulator did not start")
+
+
+@pytest.fixture(scope="session")
+def _broker_proc():
+    proc, url = start_broker_sim(free_port())
+    yield url
+    proc.kill()
+    proc.wait()
+
+
+@pytest.fixture
+def broker(_broker_proc):
+    """URL of a running broker simulator, reset to a clean state for this test."""
+    import httpx
+
+    httpx.post(f"{_broker_proc}/sim/reset").raise_for_status()
+    return _broker_proc
+
+
 @pytest.fixture
 def conn(dburl):
     with psycopg.connect(dburl, autocommit=True) as c:
