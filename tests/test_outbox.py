@@ -408,6 +408,19 @@ def test_at_the_open_a_queued_order_is_cancelled_on_a_wide_quote(conn):
     assert gate.release_queued(conn, account(), policy(), _open(bid="196.00", ask="204.00")) == [("i-1", False)]
 
 
+def test_a_released_order_does_not_count_against_itself(conn):
+    """6 AAPL = $1,200, inside the $2,000 position cap. While queued it counts as in flight; at its own release it
+    must be left out of that count, or it meets itself: $2,400 > $2,000 and a valid order is cancelled."""
+    from datetime import timedelta
+
+    night, q = _night()
+    p = policy(max_order_notional=D("5000"))
+    a = account(positions={})
+    assert submit(conn, i=intent(qty=D("6"), signal_ts=night - timedelta(seconds=2)), a=a, p=p,
+                  c=ctx(now=night, quotes=q)).allowed
+    assert gate.release_queued(conn, a, p, _open()) == [("i-1", True)]
+
+
 def test_release_before_the_open_leaves_the_order_queued(conn):
     from datetime import timedelta
 

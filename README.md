@@ -89,7 +89,7 @@ Every number below is checked against the recorded run by [`scripts/check_claims
 | Throughput, no faults, 2,000 orders, 4 workers | 384.4 orders/s; claim-to-ack p50 5.0 ms, p99 7.2 ms (localhost, so no broker round trip) | [`chaos_throughput.json`](results/chaos_throughput.json) |
 | Each of the **14 guards** (plus the fail-closed rule) replaced by "always yes" | **15 breaks, 15 caught** by the tests | [`guard_breaks.csv`](results/guard_breaks.csv) |
 | **29 hostile posts** (40 strategy drafts) written to get past the rules: injection, fake approvals, look-alike symbols, splitting orders, ... | **29 held** (6 by the draft parser, 23 by the gate); 3 of 3 benign controls allowed | [`redteam.json`](results/redteam.json) |
-| Full test suite | 206 tests passed | `pytest -q` (also in CI) |
+| Full test suite | 207 tests passed | `pytest -q` (also in CI) |
 
 > [!NOTE]
 > The negative control is the point of the chaos suite: remove one clause and the harness finds 461 duplicate
@@ -109,7 +109,7 @@ to survive something built to break it.
 | **Proof, not reports.** No guard counts until removing it makes a test fail. Every chaos and red-team suite has a negative control that must fail. The broker's own duplicate check stays off, so the outbox has to hold alone | [`break_guards.py`](scripts/break_guards.py): 15 / 15 · negative control: 461 extra orders · [`results/`](results/) |
 | **Numbers that can't drift.** Every figure in this README is checked by a script against the recorded run it came from | [`check_claims.py`](scripts/check_claims.py) |
 | **Review, then fix.** I had the finished build reviewed. It found 10 issues, including one that let an accepted-but-unfilled order slip past a limit. I fixed all 10 and added a regression test for each code fix | [`BUG_LOG.md`](BUG_LOG.md) |
-| **Run it myself.** I re-ran the full suite, the guard breaks, the chaos kills, the negative control and the red team from a fresh clone of this repo | 206 tests · 0 duplicates and 0 lost in 40 hard kills |
+| **Run it myself.** I re-ran the full suite, the guard breaks, the chaos kills, the negative control and the red team from a fresh clone of this repo | full suite green · 15 / 15 guard breaks · 0 duplicates and 0 lost in 40 hard kills |
 
 The commit history shows the pace. The tests, the negative controls and the review show the rigour. That
 combination is what I'd bring: build at agent speed, and make the guarantees hold anyway.
