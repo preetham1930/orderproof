@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+from decimal import Decimal as D
 
 import httpx
 import pytest
@@ -17,8 +18,11 @@ N_WORKERS = 4
 
 def test_four_worker_processes_send_each_order_exactly_once(conn, dburl, broker):
     httpx.post(f"{broker}/sim/faults", json={"dedupe": False}).raise_for_status()  # no broker safety net
+    # In-flight orders count against the limits, so 300 x $400 needs a big account and loose limits.
+    big = account(equity=D("10000000"), start_of_day_equity=D("10000000"))
+    loose = policy(max_position_pct=D("1"), max_sector_pct=D("1"))
     for n in range(N_ORDERS):
-        assert gate.submit_intent(conn, intent(intent_id=f"i-{n}"), account(), policy(), ctx()).allowed
+        assert gate.submit_intent(conn, intent(intent_id=f"i-{n}"), big, loose, ctx()).allowed
 
     procs = [
         subprocess.Popen([sys.executable, "-m", "orderproof.worker", "--db", dburl, "--broker", broker,

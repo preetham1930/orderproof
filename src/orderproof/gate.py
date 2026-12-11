@@ -16,7 +16,7 @@ from psycopg.types.json import Jsonb
 
 from . import guards, session
 from .approvals import ApprovalRejected, Verifier
-from .models import AccountState, Decision, GateResult, MarketContext, OrderIntent, Policy
+from .models import AccountState, Decision, GateResult, MarketContext, OrderIntent, Policy, Position
 
 
 class IntentConflict(Exception):
@@ -90,24 +90,61 @@ def _record(conn, i: OrderIntent, p: Policy, c: MarketContext, result: GateResul
     )
 
 
+IN_FLIGHT_SQL = """
+SELECT i.payload->>'symbol', i.payload->>'side', i.payload->>'qty', i.payload->>'sector',
+       i.payload->>'limit_price', i.payload->>'stop_price', o.intent_id
+FROM outbox o JOIN order_intents i USING (intent_id)
+WHERE i.account_id = %(acct)s
+  AND (o.state IN ('pending', 'sending', 'unknown')
+       OR (o.state = 'acked' AND (%(as_of)s::timestamptz IS NULL OR o.updated_at > %(as_of)s::timestamptz)))
+"""
+
+
+class InFlightUnpriced(Exception):
+    pass
+
+
+def with_in_flight(conn, a: AccountState, c: MarketContext) -> AccountState:
+    """The account as it will be once every order already let through is filled.
+
+    Without this, one big order split into many small ones passes every per-order limit (found by the red
+    team, M8). Rejected orders stop counting. An in-flight order that can't be valued makes the gate block.
+    """
+    positions = dict(a.positions)
+    for sym, side, qty, sector, limit, stop, iid in conn.execute(IN_FLIGHT_SQL, {"acct": a.account_id,
+                                                                               "as_of": a.as_of}):
+        q = Decimal(qty)
+        price = Decimal(limit) if limit else Decimal(stop) if stop else None
+        if price is None and sym in c.quotes:
+            quote = c.quotes[sym]
+            price = quote.ask if side == "buy" else quote.bid
+        if price is None:
+            raise InFlightUnpriced(f"in-flight order {iid} for {sym} has no price and no quote")
+        cur = positions.get(sym)
+        delta = q if side == "buy" else -q
+        positions[sym] = Position(
+            qty=(cur.qty if cur else Decimal(0)) + delta,
+            price=cur.price if cur else price,
+            sector=cur.sector if cur else (sector or "UNKNOWN"),
+        )
+    return replace(a, positions=positions)
+
+
 def submit_intent(
     conn: psycopg.Connection, i: OrderIntent, a: AccountState, p: Policy, c: MarketContext, broker: str = "default"
 ) -> GateResult:
-    """`broker` names the broker this account trades through; it is written with the outbox row, in the same
-    transaction, so no worker for another broker can ever see the row."""
-    result = guards.evaluate(i, a, p, c)
+    """Gate one order. Inside one transaction, under a per-account lock:
+    1. If this intent_id was seen before: return the stored result (or refuse if the content changed).
+    2. Add every order already let through for this account (and not rejected) to its positions.
+    3. Run the guards; record the intent, every decision and, if allowed, the outbox row.
+    The lock means two gate calls for one account can't both spend the same headroom.
+    `broker` is written with the outbox row in the same transaction, so no other broker's worker sees it."""
     h = order_hash(i)
     with conn.transaction():
-        inserted = conn.execute(
-            "INSERT INTO order_intents (intent_id, account_id, payload, order_hash, allowed)"
-            " VALUES (%s, %s, %s, %s, false) ON CONFLICT (intent_id) DO NOTHING RETURNING intent_id",
-            (i.intent_id, i.account_id, Jsonb(payload_of(i)), h),
-        ).fetchone()
-        if inserted is None:  # seen before: idempotent if identical, an error if not
-            (stored_hash,) = conn.execute(
-                "SELECT order_hash FROM order_intents WHERE intent_id = %s", (i.intent_id,)
-            ).fetchone()
-            if stored_hash != h:
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (str(i.account_id),))
+        seen = conn.execute("SELECT order_hash FROM order_intents WHERE intent_id = %s", (i.intent_id,)).fetchone()
+        if seen is not None:
+            if seen[0] != h:
                 raise IntentConflict(f"intent {i.intent_id} already exists with different content")
             rows = conn.execute(
                 "SELECT guard, ok, reason FROM guard_decisions WHERE intent_id = %s"
@@ -115,6 +152,15 @@ def submit_intent(
                 (i.intent_id, i.intent_id),
             ).fetchall()
             return GateResult(tuple(Decision(*r) for r in rows), expected_guards=len(rows))
+        try:
+            result = guards.evaluate(i, with_in_flight(conn, a, c), p, c)
+        except InFlightUnpriced as e:
+            result = GateResult((Decision("in_flight_exposure", False, str(e)),), expected_guards=1)
+        conn.execute(
+            "INSERT INTO order_intents (intent_id, account_id, payload, order_hash, allowed)"
+            " VALUES (%s, %s, %s, %s, false)",
+            (i.intent_id, i.account_id, Jsonb(payload_of(i)), h),
+        )
         _record(conn, i, p, c, result, h, round_=1, broker=broker)
     return result
 
@@ -147,7 +193,9 @@ def submit_approved(conn: psycopg.Connection, i: OrderIntent, token: str, verifi
             raise ApprovalRejected("token already used")
         if already_allowed:
             raise ApprovalRejected("order is already queued; nothing to approve")
-        result = guards.evaluate(i, a, p, replace(c, approved_intents=c.approved_intents | {i.intent_id}))
+        approved_ctx = replace(c, approved_intents=c.approved_intents | {i.intent_id})
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (str(i.account_id),))
+        result = guards.evaluate(i, with_in_flight(conn, a, c), p, approved_ctx)
         (last_round,) = conn.execute(
             "SELECT coalesce(max(round), 0) FROM guard_decisions WHERE intent_id = %s", (i.intent_id,)
         ).fetchone()

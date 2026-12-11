@@ -223,3 +223,42 @@ def test_overnight_signal_in_queue_mode_waits_for_the_regular_open(conn, broker)
     assert send_at.astimezone(ZoneInfo("America/New_York")).isoformat() == "2026-12-08T09:30:00-05:00"
     req = conn.execute("SELECT broker_request FROM outbox").fetchone()[0]
     assert req["session"] == "regular"
+
+
+# --- orders in flight count against the limits --------------------------------------------------------
+
+def test_orders_in_flight_count_against_the_position_limit(conn):
+    """Splitting one big order into small ones must not get around the limits. Each $400 AAPL order passes on
+    its own; together they may not exceed 20% of $10,000 = $2,000. The 6th is blocked. (Empty account: with the
+    default $1,200 of MSFT, the 30% Technology sector limit would bite first, at the 5th order.)"""
+    results = [submit(conn, i=intent(intent_id=f"s-{n}"), a=account(positions={})) for n in range(6)]
+    assert [r.allowed for r in results] == [True] * 5 + [False]
+    assert "position_limit" in results[5].blocked_by
+
+
+def test_rejected_orders_stop_counting(conn, broker):
+    faults(broker, reject_symbols=["AAPL"])
+    for n in range(5):
+        submit(conn, i=intent(intent_id=f"s-{n}"))
+    while step(conn, broker):
+        pass
+    assert submit(conn, i=intent(intent_id="s-next")).allowed
+
+
+def test_concurrent_gate_calls_for_one_account_cannot_both_use_the_same_headroom(dburl):
+    """Two processes gate orders for the same account at the same moment. A per-account lock serialises them,
+    so between them they never exceed the limit."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, psycopg; from orderproof import gate; from tests.factories import *; "
+        "conn = psycopg.connect(sys.argv[1], autocommit=True); "
+        "r = [gate.submit_intent(conn, intent(intent_id=f'{sys.argv[2]}-{n}'), account(positions={}), policy(), "
+        "ctx()).allowed "
+        "for n in range(5)]; print(sum(r))"
+    )
+    procs = [subprocess.Popen([sys.executable, "-c", code, dburl, tag], stdout=subprocess.PIPE, text=True)
+             for tag in ("a", "b", "c")]
+    allowed = sum(int(p.communicate(timeout=60)[0].strip()) for p in procs)
+    assert allowed == 5  # $2,000 of headroom / $400 per order, across all three processes

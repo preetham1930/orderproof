@@ -60,6 +60,9 @@ class AccountState:
     start_of_day_equity: Decimal
     positions: Mapping[str, Position] = field(default_factory=dict)
     last_fill_at: Mapping[str, datetime] = field(default_factory=dict)  # per symbol
+    # When the positions were read from the broker. Orders acked after this time are not in `positions` yet,
+    # so the gate adds them. None = assume no acked order is included (the conservative choice).
+    as_of: datetime | None = None
 
 
 @dataclass(frozen=True)
