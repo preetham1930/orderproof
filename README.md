@@ -11,7 +11,7 @@ fan-out, and an append-only receipt for every order.
 > for it, and I have no inside knowledge of their systems. **The broker is a labelled simulator**
 > (`orderproof.broker_sim`), modelled on the shape of public broker APIs. Nothing here has touched a real broker,
 > a real market or real money. It is not production software.
-> Why each design is the way it is: `docs/decisions/`.
+> Why each design is the way it is: `docs/decisions/`. Bugs found during the build, and how: `BUG_LOG.md`.
 
 ## Results (measured, 11 Dec 2026)
 
@@ -95,4 +95,4 @@ and there is no real broker for the workers to talk to (`worker_count` defaults 
 ## Map
 
 `FOR_CONVICTION.md`: their disclosed risks R1–R11 mapped to code and tests · `docs/decisions/`: why each design ·
-`results/`: the recorded runs behind every number above.
+`BUG_LOG.md`: bugs found during the build, and how · `results/`: the recorded runs behind every number above.

@@ -127,7 +127,7 @@ def test_status_report_shows_partial_failure_and_blocked_followers(conn, broker)
 def test_a_copy_is_never_visible_to_another_brokers_worker(conn):
     """The broker used to be set by an UPDATE after the gate committed, so for a moment the row was claimable by
     a 'default' worker. It is now written in the gate's own transaction. This test checks the end state only;
-    it does not reproduce the race."""
+    it does not reproduce the race (see BUG_LOG, M7)."""
     fanout.fan_out(conn, LEADER, followers(), ctx())
     assert worker.claim_one(conn, "w-default", 10, broker="default") is None
     brokers = dict(conn.execute("SELECT intent_id, broker FROM outbox").fetchall())
